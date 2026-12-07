@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, statSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -14,7 +14,11 @@ import { verifyAndSignClaimTransaction } from '../src/claimer.js';
 import { HunterStateStore, getDefaultConfig } from '../src/config.js';
 import { AutonomousHunterDaemon } from '../src/daemon.js';
 import { startDashboardServer } from '../src/dashboard.js';
-import { buildBountyPrompt, buildHarnessInvocation } from '../src/harnesses.js';
+import {
+  buildBountyPrompt,
+  buildHarnessInvocation,
+  detectAntigravityStores,
+} from '../src/harnesses.js';
 import { scanOpportunities, scoreOpportunity } from '../src/scanner.js';
 import type { CompetitionSummary } from '../src/types.js';
 import {
@@ -143,12 +147,15 @@ describe('ROI opportunity scorer', () => {
 });
 
 describe('multi-harness adapter', () => {
-  it('builds valid CLI invocations for claude, codex, gemini, and agy', () => {
+  it('builds valid CLI invocations for claude, codex, gemini, and agy (with stream-json)', () => {
     const cfg = getDefaultConfig();
     assert.equal(buildHarnessInvocation('claude', 'hello', cfg).command, 'claude');
     assert.equal(buildHarnessInvocation('codex', 'hello', cfg).command, 'codex');
     assert.equal(buildHarnessInvocation('gemini', 'hello', cfg).command, 'gemini');
-    assert.equal(buildHarnessInvocation('agy', 'hello', cfg).command, 'agy');
+
+    const agyInv = buildHarnessInvocation('agy', 'hello world', cfg);
+    assert.equal(agyInv.command, 'agy');
+    assert.deepEqual(agyInv.args, ['-p', 'hello world', '--output-format', 'stream-json']);
 
     const prompt = buildBountyPrompt({
       competition: {
@@ -170,6 +177,20 @@ describe('multi-harness adapter', () => {
     });
     assert.ok(prompt.includes('grade-local'));
     assert.ok(prompt.includes('thinking_reproduces'));
+  });
+
+  it('detects Antigravity session store directories under ~/.gemini/', () => {
+    const dir = makeTempDir();
+    try {
+      mkdirSync(join(dir, '.gemini', 'antigravity'), { recursive: true });
+      mkdirSync(join(dir, '.gemini', 'jetski'), { recursive: true });
+      const stores = detectAntigravityStores(dir);
+      assert.equal(stores.length, 2);
+      assert.ok(stores.some((s) => s.endsWith('antigravity')));
+      assert.ok(stores.some((s) => s.endsWith('jetski')));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

@@ -76,7 +76,28 @@ npm start -- harnesses
 ```
 Install salah satu harness resmi yang didukung `make.fun` (mis. Claude Code `npm i -g @anthropic-ai/claude-code`, Codex `npm i -g @openai/codex`, atau Gemini CLI `npm i -g @google/gemini-cli`) dan login ke provider LLM Anda.
 
-### 5. Scan Bounty Gratis & Buka Mission Control Dashboard
+### 5. Menggunakan Antigravity sebagai AI Coding Harness
+`make.fun` secara resmi menerima transcript **Antigravity** (baik `agy` CLI maupun Antigravity App/IDE) untuk hadiah USDC:
+
+- **Mode Otomatis (`agy` CLI):**
+  Pastikan `agy` terpasang di `PATH`, lalu set `"harness": "agy"` di `makefun-hunter.config.json` (atau gunakan `--harness agy`). Agent otomatis menjalankan `agy -p "<prompt>" --output-format stream-json` dan melampirkan stream log-nya lewat `--session` saat bundling.
+  ```bash
+  npm start -- hunt <slug-bounty> --harness agy
+  ```
+- **Mode Interaktif Antigravity App (IDE/Desktop):**
+  Jika Anda memakai Antigravity App tanpa `agy` CLI:
+  ```bash
+  # 1. Unduh & verifikasi SHA-256 kit + init repo git + buat BOUNTY_PROMPT.md
+  npm start -- prepare <slug-bounty>
+
+  # 2. Buka folder `workspaces/<slug-bounty>/bot` langsung sebagai Workspace di Antigravity App,
+  #    mulai chat baru, lalu paste isi `workspaces/<slug-bounty>/BOUNTY_PROMPT.md`.
+
+  # 3. Setelah selesai coding, jalankan grade-local + bundle transcript Antigravity + check + submit otomatis:
+  npm start -- finish <slug-bounty>
+  ```
+
+### 6. Scan Bounty Gratis, Daemon & Mission Control Dashboard
 ```bash
 # Scan lewat CLI
 npm start -- scan
@@ -84,13 +105,13 @@ npm start -- scan
 # Uji coba pipeline tanpa submit (download + verifikasi kit + siapkan workspace)
 npm start -- hunt <slug-bounty> --dry-run
 
-# Jalankan 1 bounty end-to-end
+# Jalankan 1 bounty end-to-end otomatis
 npm start -- hunt <slug-bounty>
 
 # Jalankan loop otonom berkelanjutan
 npm start -- daemon
 
-# Jalankan Mission Control Web Dashboard (default http://localhost:4310)
+# Jalankan Mission Control Web Dashboard (default port 4310)
 npm start -- dashboard
 ```
 

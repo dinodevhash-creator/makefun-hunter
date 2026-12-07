@@ -12,7 +12,11 @@ import {
 import { AutonomousHunterDaemon } from './daemon.js';
 import { startDashboardServer } from './dashboard.js';
 import { detectHarnesses } from './harnesses.js';
-import { executeBountyPipeline } from './pipeline.js';
+import {
+  executeBountyPipeline,
+  finishBountyWorkspace,
+  prepareBountyWorkspace,
+} from './pipeline.js';
 import { checkPrerequisites, scanOpportunities } from './scanner.js';
 import {
   generateKeypair,
@@ -47,7 +51,9 @@ Commands:
   harnesses                 Deteksi AI coding harness terpasang (claude, codex, gemini, agy)
   scan [--all] [--json]     Scan & ranking bounty gratis terbuka berdasarkan skor ROI & peluang menang
   inspect <slug>            Tampilkan detail aturan, payout curve, prerequisites & kuota suatu bounty
-  hunt <slug> [flags]       Jalankan pipeline 8-langkah untuk 1 bounty (--harness <id>, --dry-run, --no-submit)
+  prepare <slug>            Siapkan kit + repo git + BOUNTY_PROMPT.md untuk dikerjakan di Antigravity App
+  finish <slug> [flags]     Grade-local, bundle transcript Antigravity, check & submit (--no-submit, --session <file>, --recording <id>)
+  hunt <slug> [flags]       Jalankan pipeline 8-langkah otomatis (--harness claude|codex|gemini|agy, --dry-run, --no-submit)
   status                    Tampilkan akun, entry aktif, hadiah claimable & referral link
   claim [--dry-run]         Verifikasi kriptografis & klaim semua reward USDC on-chain / manual
   daemon [--dry-run]        Jalankan loop otonom berkelanjutan (heartbeat -> scan -> hunt -> auto-claim)
@@ -154,10 +160,55 @@ async function main(): Promise<void> {
       }
       console.log('=== Deteksi AI Coding Harness (Resmi Diakui make.fun) ===');
       for (const h of list) {
-        const icon = h.installed ? '✓' : '✗';
-        console.log(`${icon} ${h.name} [${h.id}] — ${h.installed ? `${h.version ?? 'installed'} (${h.binaryPath})` : 'tidak terpasang di PATH'}`);
+        const hasStores = Boolean(h.storeDirs && h.storeDirs.length > 0);
+        const icon = h.installed ? '✓' : hasStores ? '◐' : '✗';
+        const statusText = h.installed
+          ? `${h.version ?? 'installed'} (${h.binaryPath})`
+          : hasStores
+            ? `CLI tidak di PATH, tetapi Antigravity App store terdeteksi (siap pakai mode \`prepare\` + \`finish\`)`
+            : 'tidak terpasang di PATH';
+        console.log(`${icon} ${h.name} [${h.id}] — ${statusText}`);
+        if (hasStores) {
+          console.log(`    Antigravity stores: ${h.storeDirs!.join(', ')}`);
+        }
         console.log(`    ${h.notes}`);
       }
+      return;
+    }
+
+    case 'prepare': {
+      const slug = args[0];
+      if (!slug) throw new Error('Gunakan: makefun-hunter prepare <slug>');
+      const res = await prepareBountyWorkspace(api, config, store, slug);
+      if (hasFlag(args, '--json')) {
+        console.log(JSON.stringify(res, null, 2));
+        return;
+      }
+      console.log(`✓ Workspace Antigravity siap untuk "${res.record.title}" (${slug})!`);
+      console.log(`  Repo Entry (buka folder ini di Antigravity App) : ${res.botDir}`);
+      console.log(`  Kit Directory                                   : ${res.kitDir}`);
+      console.log(`  Panduan & Prompt Siap Paste                     : ${res.promptPath}`);
+      console.log(`  Strict Transcripts                              : ${res.strictTranscripts ? 'YA (jalankan cli/makefun.mjs record sebelum chat!)' : 'Tidak (otomatis di-bundle)'}`);
+      console.log('');
+      console.log('Langkah selanjutnya:');
+      console.log(`  1. Buka "${res.botDir}" sebagai Workspace di Antigravity App dan mulai chat baru.`);
+      console.log(`  2. Paste isi "${res.promptPath}" ke Antigravity App lalu kerjakan sampai lolos grade-local.`);
+      console.log(`  3. Setelah selesai, jalankan: npm start -- finish ${slug}`);
+      return;
+    }
+
+    case 'finish': {
+      const slug = args[0];
+      if (!slug) throw new Error('Gunakan: makefun-hunter finish <slug> [--no-submit] [--session <file>] [--recording <id>]');
+      const run = await finishBountyWorkspace(api, config, store, {
+        slug,
+        noSubmit: hasFlag(args, '--no-submit'),
+        sessionFile: getFlag(args, '--session'),
+        recordingId: getFlag(args, '--recording'),
+        title: getFlag(args, '--title'),
+      });
+      console.log(JSON.stringify(run, null, 2));
+      if (run.phase === 'failed') process.exitCode = 1;
       return;
     }
 

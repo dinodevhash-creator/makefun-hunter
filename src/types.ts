@@ -222,6 +222,7 @@ export interface HarnessInfo {
   version: string | null;
   binaryPath: string | null;
   recordedByMakefun: boolean;
+  storeDirs?: string[];
   notes: string;
 }
 
@@ -329,6 +330,7 @@ export interface PipelineRunRecord {
     | 'preflight'
     | 'downloading_kit'
     | 'initializing_workspace'
+    | 'prepared'
     | 'building'
     | 'grading_local'
     | 'bundling'

@@ -5,7 +5,11 @@ import { saveConfig, type HunterStateStore } from './config.js';
 import { claimAllRewards } from './claimer.js';
 import type { AutonomousHunterDaemon } from './daemon.js';
 import { detectHarnesses } from './harnesses.js';
-import { executeBountyPipeline } from './pipeline.js';
+import {
+  executeBountyPipeline,
+  finishBountyWorkspace,
+  prepareBountyWorkspace,
+} from './pipeline.js';
 import { scanOpportunities } from './scanner.js';
 import {
   generateKeypair,
@@ -203,6 +207,34 @@ export async function startDashboardServer(params: {
           harnessOverride,
         });
         sendJson(res, 202, { started: true, slug, dryRun });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/prepare') {
+        const body = await readJsonBody(req);
+        const slug = String(body.slug ?? '').trim();
+        if (!slug) {
+          sendJson(res, 400, { error: 'slug wajib diisi' });
+          return;
+        }
+        const prepared = await prepareBountyWorkspace(api, config, store, slug);
+        sendJson(res, 200, prepared);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/finish') {
+        const body = await readJsonBody(req);
+        const slug = String(body.slug ?? '').trim();
+        if (!slug) {
+          sendJson(res, 400, { error: 'slug wajib diisi' });
+          return;
+        }
+        void finishBountyWorkspace(api, config, store, {
+          slug,
+          noSubmit: Boolean(body.noSubmit),
+          recordingId: body.recordingId ? String(body.recordingId) : undefined,
+        });
+        sendJson(res, 202, { started: true, slug });
         return;
       }
 
@@ -534,6 +566,7 @@ export function renderDashboardHtml(): string {
           '<td>' + esc(hrs) + '</td>' +
           '<td><div style="display:flex;gap:5px;flex-direction:column">' +
             '<button class="btn-sm btn-primary" onclick="huntBounty(\\'' + esc(c.slug) + '\\', false)">🚀 Hunt</button>' +
+            '<button class="btn-sm" onclick="prepareBounty(\\'' + esc(c.slug) + '\\')">📂 Prepare (Agy)</button>' +
             '<button class="btn-sm" onclick="huntBounty(\\'' + esc(c.slug) + '\\', true)">🧪 Dry-Run</button>' +
           '</div></td>' +
         '</tr>';
@@ -548,10 +581,13 @@ export function renderDashboardHtml(): string {
       }
       box.innerHTML = runs.slice(0, 8).map((r) => {
         const cls = r.phase === 'completed' || r.phase === 'dry_run_done' ? 'ok' : r.phase === 'failed' ? 'err' : 'warn';
+        const finishBtn = r.phase === 'prepared'
+          ? ' <button class="btn-sm btn-emerald" style="margin-left:6px" onclick="finishBounty(\\'' + esc(r.slug) + '\\')">✅ Finish & Submit</button>'
+          : '';
         return '<div style="padding:8px 0;border-bottom:1px solid rgba(148,163,184,0.1)">' +
-          '<div style="display:flex;justify-content:space-between;gap:8px">' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px">' +
             '<strong>' + esc(r.slug) + '</strong>' +
-            '<span class="pill ' + cls + '">' + esc(r.phase) + '</span>' +
+            '<div><span class="pill ' + cls + '">' + esc(r.phase) + '</span>' + finishBtn + '</div>' +
           '</div>' +
           '<div style="font-size:11.5px;color:var(--muted);margin-top:3px">Harness: ' + esc(r.harness) +
             (r.submissionId ? ' • Sub: ' + esc(r.submissionId.slice(0, 12)) + '...' : '') +
@@ -574,9 +610,13 @@ export function renderDashboardHtml(): string {
       $('btnDaemonStart').style.display = data.daemonRunning ? 'none' : 'inline-flex';
       $('btnDaemonStop').style.display = data.daemonRunning ? 'inline-flex' : 'none';
 
-      $('harnessList').innerHTML = (data.harnesses || []).map((h) =>
-        '<span class="pill ' + (h.installed ? 'ok' : '') + '">' + (h.installed ? '✓ ' : '✗ ') + esc(h.id) + '</span>'
-      ).join('');
+      $('harnessList').innerHTML = (data.harnesses || []).map((h) => {
+        const hasStore = Array.isArray(h.storeDirs) && h.storeDirs.length > 0;
+        const cls = h.installed ? 'ok' : hasStore ? 'warn' : '';
+        const icon = h.installed ? '✓ ' : hasStore ? '◐ ' : '✗ ';
+        const label = h.installed ? h.id : hasStore ? h.id + ' (App)' : h.id;
+        return '<span class="pill ' + cls + '">' + icon + esc(label) + '</span>';
+      }).join('');
 
       const claimable = data.home?.claimable || [];
       const claimSum = claimable.reduce((s, p) => s + Number(p.amount_usd || 0), 0);
@@ -609,6 +649,18 @@ export function renderDashboardHtml(): string {
     window.huntBounty = async (slug, dryRun) => {
       try {
         await postJson('/api/hunt', { slug, dryRun });
+      } catch (e) { alert(e.message); }
+    };
+    window.prepareBounty = async (slug) => {
+      try {
+        const res = await postJson('/api/prepare', { slug });
+        alert('Workspace Antigravity siap!\\nBuka folder ini di Antigravity App:\\n' + res.botDir + '\\n\\nPrompt tersimpan di:\\n' + res.promptPath);
+        await loadOverview();
+      } catch (e) { alert(e.message); }
+    };
+    window.finishBounty = async (slug) => {
+      try {
+        await postJson('/api/finish', { slug });
       } catch (e) { alert(e.message); }
     };
 

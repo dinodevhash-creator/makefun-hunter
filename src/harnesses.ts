@@ -1,4 +1,7 @@
 import { execFileSync, spawn } from 'node:child_process';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
 import type {
   CompetitionRequirements,
   CompetitionSummary,
@@ -16,6 +19,17 @@ interface HarnessSpec {
   versionArgs: string[];
   notes: string;
 }
+
+/**
+ * Exact root directories searched by make.fun's cli/makefun.mjs (ANTIGRAVITY_ROOT_NAMES)
+ * under ~/.gemini/ for both Antigravity CLI (agy) and Antigravity App/IDE.
+ */
+export const ANTIGRAVITY_STORE_NAMES = [
+  'antigravity-cli',
+  'antigravity',
+  'antigravity-ide',
+  'jetski',
+] as const;
 
 const HARNESS_SPECS: HarnessSpec[] = [
   {
@@ -41,10 +55,11 @@ const HARNESS_SPECS: HarnessSpec[] = [
   },
   {
     id: 'agy',
-    name: 'Antigravity CLI (agy)',
+    name: 'Antigravity (agy CLI & App)',
     command: 'agy',
     versionArgs: ['--version'],
-    notes: 'Officially recorded by make.fun (Antigravity CLI & App).',
+    notes:
+      'Officially recorded by make.fun; headless via `agy -p --output-format stream-json` or interactive via Antigravity App (`prepare` + `finish`).',
   },
 ];
 
@@ -69,7 +84,22 @@ function probeVersion(cmd: string, args: string[]): string | null {
   }
 }
 
-export function detectHarnesses(): HarnessInfo[] {
+/**
+ * Detects local Antigravity session store directories under <home>/.gemini/.
+ */
+export function detectAntigravityStores(homePath = homedir()): string[] {
+  const found: string[] = [];
+  for (const name of ANTIGRAVITY_STORE_NAMES) {
+    const candidate = join(homePath, '.gemini', name);
+    if (existsSync(candidate)) {
+      found.push(candidate);
+    }
+  }
+  return found;
+}
+
+export function detectHarnesses(homePath = homedir()): HarnessInfo[] {
+  const agyStores = detectAntigravityStores(homePath);
   return HARNESS_SPECS.map((spec) => {
     const binaryPath = whichBinary(spec.command);
     const installed = binaryPath !== null;
@@ -82,6 +112,7 @@ export function detectHarnesses(): HarnessInfo[] {
       version,
       binaryPath,
       recordedByMakefun: true,
+      ...(spec.id === 'agy' ? { storeDirs: agyStores } : {}),
       notes: spec.notes,
     };
   });
@@ -121,7 +152,8 @@ export function buildHarnessInvocation(
       return { command: 'gemini', args: [...args, ...extra] };
     }
     case 'agy': {
-      const args = ['--prompt', prompt];
+      // Exact stream-json invocation recognized by make.fun's cli/makefun.mjs bundle --session
+      const args = ['-p', prompt, '--output-format', 'stream-json'];
       if (model) args.push('--model', model);
       return { command: 'agy', args: [...args, ...extra] };
     }
@@ -198,12 +230,15 @@ export interface HarnessRunResult {
   stderr: string;
   durationMs: number;
   recordingId?: string;
+  streamLogPath?: string;
 }
 
 /**
  * Runs a coding harness inside `botDir`.
- * When `strictTranscripts` is true, wraps the harness directly inside `node cli/makefun.mjs record ... -- <harness>`
- * so make.fun witnesses the entire session live from line 1 (exact skill.md step 4 flow).
+ * - When `strictTranscripts` is true, wraps the harness directly inside `node cli/makefun.mjs record ... -- <harness>`
+ *   so make.fun witnesses the entire session live from line 1 (exact skill.md step 4 flow).
+ * - When `harness === 'agy'` and `streamLogPath` is provided, persists the `agy -p --output-format stream-json`
+ *   JSONL output so `cli/makefun.mjs bundle --session <streamLogPath>` can attach exact token usage & step timings.
  */
 export async function runHarnessSession(params: {
   harness: ConcreteHarnessId;
@@ -214,9 +249,21 @@ export async function runHarnessSession(params: {
   cliPath: string;
   botDir: string;
   strictTranscripts: boolean;
+  streamLogPath?: string;
   onOutput?: (chunk: string) => void;
 }): Promise<HarnessRunResult> {
-  const { harness, prompt, config, slug, kitDir, cliPath, botDir, strictTranscripts, onOutput } = params;
+  const {
+    harness,
+    prompt,
+    config,
+    slug,
+    kitDir,
+    cliPath,
+    botDir,
+    strictTranscripts,
+    streamLogPath,
+    onOutput,
+  } = params;
   const invocation = buildHarnessInvocation(harness, prompt, config);
 
   let cmd = invocation.command;
@@ -283,12 +330,25 @@ export async function runHarnessSession(params: {
     child.on('close', (code) => {
       clearTimeout(timer);
       const durationMs = Date.now() - startedAt;
+
+      let savedStreamPath: string | undefined;
+      if (harness === 'agy' && !strictTranscripts && streamLogPath && stdout.trim().length > 0) {
+        try {
+          mkdirSync(dirname(streamLogPath), { recursive: true });
+          writeFileSync(streamLogPath, stdout, 'utf8');
+          savedStreamPath = streamLogPath;
+        } catch {
+          // Non-fatal; bundle can still collect Antigravity store sessions directly
+        }
+      }
+
       if (timedOut) {
         resolvePromise({
           exitCode: 124,
           stdout,
           stderr: `${stderr}\n[makefun-hunter] Harness session timed out after ${config.harnessTimeoutMinutes} minutes.`,
           durationMs,
+          streamLogPath: savedStreamPath,
         });
         return;
       }
@@ -301,6 +361,7 @@ export async function runHarnessSession(params: {
         stderr,
         durationMs,
         recordingId: recMatch?.[1],
+        streamLogPath: savedStreamPath,
       });
     });
   });

@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import type {
@@ -58,11 +58,411 @@ async function ensureGitCommit(botDir: string, message: string): Promise<string>
   return head.stdout.trim();
 }
 
+async function initBotWorkspace(params: {
+  botDir: string;
+  kitDir: string;
+  cliPath: string;
+  config: HunterConfig;
+  keypairExists: boolean;
+  store: HunterStateStore;
+}): Promise<void> {
+  const { botDir, kitDir, cliPath, config, keypairExists, store } = params;
+  const envWithCreds: NodeJS.ProcessEnv = {
+    ...process.env,
+    MAKEFUN_ORIGIN: config.origin,
+    MAKEFUN_CREDENTIALS: config.credentialsPath,
+  };
+
+  if (existsSync(join(botDir, '.git'))) {
+    return;
+  }
+
+  if (existsSync(botDir)) rmSync(botDir, { recursive: true, force: true });
+  mkdirSync(botDir, { recursive: true });
+  await runCmd('git', ['init', '-b', 'main'], { cwd: botDir });
+
+  if (keypairExists) {
+    const initRes = await runCmd(
+      process.execPath,
+      [cliPath, 'init', '--license', 'MIT', '--keypair', resolve(config.keypairPath)],
+      { cwd: botDir, env: envWithCreds },
+    );
+    if (initRes.exitCode !== 0) {
+      store.log('warn', 'pipeline', `cli/makefun.mjs init info: ${initRes.stderr.slice(0, 240)}`);
+    }
+  }
+
+  const starterDir = join(kitDir, 'starter');
+  if (existsSync(starterDir)) {
+    for (const entry of readdirSync(starterDir)) {
+      if (entry.toUpperCase() === 'LICENSE' && existsSync(join(botDir, 'LICENSE'))) {
+        continue;
+      }
+      cpSync(join(starterDir, entry), join(botDir, entry), { recursive: true });
+    }
+    store.log('info', 'pipeline', 'Starter template dari kit disalin ke workspace bot.');
+  }
+}
+
 export interface HuntOptions {
   slug: string;
   harnessOverride?: ConcreteHarnessId;
   dryRun?: boolean;
   noSubmit?: boolean;
+}
+
+export interface PrepareResult {
+  record: PipelineRunRecord;
+  promptPath: string;
+  botDir: string;
+  kitDir: string;
+  strictTranscripts: boolean;
+  hasLocalGrader: boolean;
+}
+
+export interface FinishOptions {
+  slug: string;
+  noSubmit?: boolean;
+  sessionFile?: string;
+  recordingId?: string;
+  title?: string;
+}
+
+/**
+ * Prepares a make.fun bounty workspace for interactive coding in Antigravity App (IDE/Desktop)
+ * or any recorded coding app: runs pre-flight, downloads & SHA-256 verifies kit, initializes
+ * the git repo with MIT LICENSE + starter, and writes BOUNTY_PROMPT.md ready to paste.
+ */
+export async function prepareBountyWorkspace(
+  api: MakefunApiClient,
+  config: HunterConfig,
+  store: HunterStateStore,
+  slug: string,
+): Promise<PrepareResult> {
+  const workspaceRoot = resolve(config.workspaceDir, slug);
+  const botDir = join(workspaceRoot, 'bot');
+  const promptPath = join(workspaceRoot, 'BOUNTY_PROMPT.md');
+  const runId = randomUUID();
+
+  const record: PipelineRunRecord = {
+    id: runId,
+    slug,
+    title: slug,
+    category: 'Unknown',
+    rewardUsd: 0,
+    harness: 'agy',
+    startedAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    phase: 'preflight',
+    attempts: 1,
+    workspacePath: botDir,
+    kitPath: join(workspaceRoot, `${slug}-kit`),
+  };
+
+  const setPhase = (phase: PipelineRunRecord['phase'], extra?: Partial<PipelineRunRecord>) => {
+    record.phase = phase;
+    record.updatedAt = new Date().toISOString();
+    if (extra) Object.assign(record, extra);
+    store.upsertRun(record);
+  };
+
+  try {
+    setPhase('preflight');
+    store.log('info', 'prepare', `Menyiapkan workspace Antigravity untuk bounty "${slug}"...`);
+
+    const [detail, requirements] = await Promise.all([
+      api.getCompetition(slug),
+      api.getRequirements(slug),
+    ]);
+    record.title = detail.title || slug;
+    record.category = detail.category || 'Unknown';
+    record.rewardUsd = detail.rewardAmount || 0;
+    store.upsertRun(record);
+
+    const isFree =
+      (detail.entryFeeUsd === null || detail.entryFeeUsd === undefined || Number(detail.entryFeeUsd) === 0) &&
+      (requirements.entry_fee === null || requirements.entry_fee === undefined);
+    if (config.freeOnly && !isFree) {
+      throw new Error(
+        `Bounty "${slug}" berbayar ($${detail.entryFeeUsd ?? requirements.entry_fee?.amount_usd}). Dibatalkan karena freeOnly=true.`,
+      );
+    }
+
+    const prereqCheck = checkPrerequisites(requirements.prerequisites ?? detail.prerequisites);
+    if (!prereqCheck.met) {
+      throw new Error(`Prerequisite belum terpenuhi: ${prereqCheck.missing.join('; ')}`);
+    }
+
+    const walletStatus = await getWalletStatus(config);
+    setPhase('downloading_kit');
+    const { kitDir, cliPath, verified } = await api.downloadAndVerifyKit(slug, workspaceRoot);
+    record.kitPath = kitDir;
+    store.log('success', 'prepare', `Kit terunduh & terverifikasi (${verified ? 'SHA-256 OK' : 'unverified'}) di ${kitDir}`);
+
+    setPhase('initializing_workspace');
+    mkdirSync(workspaceRoot, { recursive: true });
+    await initBotWorkspace({
+      botDir,
+      kitDir,
+      cliPath,
+      config,
+      keypairExists: walletStatus.keypairExists,
+      store,
+    });
+
+    const strictTranscripts = Boolean(requirements.how_to_submit?.strict_transcripts);
+    const hasLocalGrader = detail.reproduce !== null && detail.reproduce !== undefined;
+    const promptBody = buildBountyPrompt({
+      competition: detail,
+      requirements,
+      kitDir,
+      botDir,
+      hasLocalGrader,
+    });
+
+    const guideHeader = [
+      `# Antigravity App Workflow — ${detail.title} (${slug})`,
+      '',
+      '## Langkah Wajib Agar Transcript Antigravity Lolos Verifikasi make.fun',
+      `1. Buka folder repository entry berikut langsung sebagai Workspace di **Antigravity App**:`,
+      `   \`${botDir}\``,
+      '   *(Penting: start directory sesi Antigravity harus tepat di folder `bot/` ini, bukan folder induk!)*',
+      strictTranscripts
+        ? `2. **Bounty ini menggunakan strict_transcripts!** Sebelum memulai chat baru di Antigravity App, jalankan live recorder di terminal:\n   \`cd "${kitDir}" && node cli/makefun.mjs record --competition "${slug}" --source "${botDir}"\``
+        : '2. Mulai **chat/sesi baru** di Antigravity App pada workspace tersebut (setelah bounty dibuka).',
+      '3. Paste prompt di bawah ini ke sesi Antigravity App dan kerjakan sampai lolos `grade-local` + git commit.',
+      strictTranscripts
+        ? `4. Setelah selesai, hentikan recorder (Ctrl+C / \`record --stop --competition "${slug}"\`), catat \`<recording_id>\`, lalu jalankan:\n   \`npm start -- finish ${slug} --recording <recording_id>\``
+        : `4. Setelah selesai, jalankan:\n   \`npm start -- finish ${slug}\``,
+      '',
+      '---',
+      '',
+      '## Prompt Siap Paste untuk Antigravity',
+      '',
+      promptBody,
+      '',
+    ].join('\n');
+
+    writeFileSync(promptPath, guideHeader, 'utf8');
+    setPhase('prepared');
+    store.log(
+      'success',
+      'prepare',
+      `Workspace siap untuk Antigravity App! Buka "${botDir}" dan baca prompt di "${promptPath}".`,
+    );
+
+    return { record, promptPath, botDir, kitDir, strictTranscripts, hasLocalGrader };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    setPhase('failed', { error: msg, finishedAt: new Date().toISOString() });
+    store.log('error', 'prepare', `[${slug}] Prepare gagal: ${msg}`);
+    throw err;
+  }
+}
+
+/**
+ * Finishes a bounty built interactively (e.g. in Antigravity App):
+ * commits workspace changes, runs grade-local, bundles Antigravity transcripts (with --redact),
+ * runs offline pre-submit checks, submits signed source bundle, and polls remote grading status.
+ */
+export async function finishBountyWorkspace(
+  api: MakefunApiClient,
+  config: HunterConfig,
+  store: HunterStateStore,
+  options: FinishOptions,
+): Promise<PipelineRunRecord> {
+  const { slug } = options;
+  const workspaceRoot = resolve(config.workspaceDir, slug);
+  const botDir = join(workspaceRoot, 'bot');
+  const kitDir = join(workspaceRoot, `${slug}-kit`);
+  const cliPath = join(kitDir, 'cli', 'makefun.mjs');
+  const runId = randomUUID();
+
+  const record: PipelineRunRecord = {
+    id: runId,
+    slug,
+    title: slug,
+    category: 'Unknown',
+    rewardUsd: 0,
+    harness: 'agy',
+    startedAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    phase: 'preflight',
+    attempts: 1,
+    workspacePath: botDir,
+    kitPath: kitDir,
+    recordingId: options.recordingId,
+  };
+
+  const setPhase = (phase: PipelineRunRecord['phase'], extra?: Partial<PipelineRunRecord>) => {
+    record.phase = phase;
+    record.updatedAt = new Date().toISOString();
+    if (extra) Object.assign(record, extra);
+    store.upsertRun(record);
+  };
+
+  try {
+    if (!existsSync(join(botDir, '.git'))) {
+      throw new Error(`Workspace git tidak ditemukan di ${botDir}. Jalankan "makefun-hunter prepare ${slug}" terlebih dahulu.`);
+    }
+
+    const [detail, requirements] = await Promise.all([
+      api.getCompetition(slug),
+      api.getRequirements(slug),
+    ]);
+    record.title = detail.title || slug;
+    record.category = detail.category || 'Unknown';
+    record.rewardUsd = detail.rewardAmount || 0;
+    store.upsertRun(record);
+
+    if (!existsSync(cliPath)) {
+      setPhase('downloading_kit');
+      await api.downloadAndVerifyKit(slug, workspaceRoot);
+    }
+
+    const walletStatus = await getWalletStatus(config);
+    if (!options.noSubmit && (!walletStatus.keypairExists || !walletStatus.authenticated)) {
+      throw new Error('Belum terautentikasi ke make.fun. Jalankan "makefun-hunter register" atau "makefun-hunter login" terlebih dahulu.');
+    }
+
+    const envWithCreds: NodeJS.ProcessEnv = {
+      ...process.env,
+      MAKEFUN_ORIGIN: config.origin,
+      MAKEFUN_CREDENTIALS: config.credentialsPath,
+    };
+
+    const commitSha = await ensureGitCommit(botDir, `feat(${slug}): Antigravity bounty entry`);
+    record.commitSha = commitSha;
+
+    const strictTranscripts = Boolean(requirements.how_to_submit?.strict_transcripts);
+    const hasLocalGrader = detail.reproduce !== null && detail.reproduce !== undefined;
+
+    if (hasLocalGrader) {
+      setPhase('grading_local');
+      store.log('info', 'finish', `[${slug}] Menjalankan grade-local...`);
+      const gradeRes = await runCmd(
+        process.execPath,
+        [cliPath, 'grade-local', '--kit', kitDir, '--bot', botDir, '--driver', 'process'],
+        { cwd: kitDir, env: envWithCreds },
+      );
+      const summaryLine =
+        gradeRes.stdout
+          .split('\n')
+          .filter((l) => /score|pnl|rank|pass|fail/i.test(l))
+          .slice(-3)
+          .join(' | ') || gradeRes.stdout.trim().slice(-200);
+      record.localScore = summaryLine;
+      store.upsertRun(record);
+      store.log(
+        gradeRes.exitCode === 0 ? 'success' : 'warn',
+        'finish',
+        `[${slug}] grade-local (exit ${gradeRes.exitCode}): ${summaryLine}`,
+      );
+    }
+
+    const bundlePath = join(workspaceRoot, `transcripts-finish-${Date.now()}.tar.gz`);
+    if (!strictTranscripts) {
+      setPhase('bundling');
+      store.log('info', 'finish', `[${slug}] Membundle transcript Antigravity (auto-detect ~/.gemini/antigravity* & jetski)...`);
+      const bundleArgs = [cliPath, 'bundle', '--repo', botDir, '--out', bundlePath];
+      if (options.sessionFile) {
+        bundleArgs.push('--session', resolve(options.sessionFile));
+      }
+      for (const term of config.redactTerms) {
+        if (term.trim()) bundleArgs.push('--redact', term.trim());
+      }
+      const bundleRes = await runCmd(process.execPath, bundleArgs, {
+        cwd: kitDir,
+        env: envWithCreds,
+      });
+      if (bundleRes.exitCode !== 0) {
+        store.log('warn', 'finish', `[${slug}] bundle warning: ${bundleRes.stderr.slice(0, 400)}`);
+      }
+
+      setPhase('checking');
+      const checkArgs = [cliPath, 'check', '--kit', kitDir, '--repo', botDir, '--json', '--codes-only'];
+      if (existsSync(bundlePath)) {
+        checkArgs.push('--transcripts', bundlePath);
+      }
+      const checkRes = await runCmd(process.execPath, checkArgs, {
+        cwd: kitDir,
+        env: envWithCreds,
+      });
+      store.log(
+        checkRes.exitCode === 0 ? 'success' : 'warn',
+        'finish',
+        `[${slug}] pre-submit check exit=${checkRes.exitCode}${checkRes.stderr ? ` — ${checkRes.stderr.slice(0, 260)}` : ''}`,
+      );
+    }
+
+    if (options.noSubmit || !config.autoSubmit) {
+      setPhase('completed', { finishedAt: new Date().toISOString() });
+      store.log('success', 'finish', `[${slug}] Check & bundle selesai tanpa submit. Commit: ${commitSha}`);
+      return record;
+    }
+
+    if (strictTranscripts && !options.recordingId) {
+      throw new Error(
+        `Bounty "${slug}" mewajibkan strict_transcripts: sertakan --recording <id> hasil dari cli/makefun.mjs record.`,
+      );
+    }
+
+    setPhase('submitting');
+    const title = options.title || `${detail.title.slice(0, 60)} — Antigravity`;
+    const submitArgs = [
+      cliPath,
+      'submit',
+      '--competition',
+      slug,
+      '--source',
+      botDir,
+      '--commit',
+      commitSha,
+      '--title',
+      title,
+      '--keypair',
+      resolve(config.keypairPath),
+    ];
+    if (strictTranscripts && options.recordingId) {
+      submitArgs.push('--recording', options.recordingId);
+    } else if (existsSync(bundlePath)) {
+      submitArgs.push('--bundle', bundlePath);
+    }
+
+    const submitRes = await runCmd(process.execPath, submitArgs, {
+      cwd: kitDir,
+      env: envWithCreds,
+    });
+    const combinedOut = `${submitRes.stdout}\n${submitRes.stderr}`;
+    const subIdMatch =
+      combinedOut.match(/submission[_\s-]*id["':\s]+([0-9a-f-]{20,})/i) ??
+      combinedOut.match(/\/submissions\/([0-9a-f-]{20,})/i);
+
+    if (submitRes.exitCode !== 0 && !subIdMatch) {
+      throw new Error(`Submit gagal (exit ${submitRes.exitCode}): ${combinedOut.slice(0, 600)}`);
+    }
+
+    if (subIdMatch?.[1]) {
+      record.submissionId = subIdMatch[1];
+      store.upsertRun(record);
+      store.log('success', 'finish', `[${slug}] Submission diterima! ID: ${record.submissionId}`);
+
+      setPhase('polling');
+      const finalStatus = await pollSubmissionUntilSettled(api, record.submissionId, store);
+      record.remoteStage = finalStatus.stage ?? finalStatus.status ?? 'unknown';
+      record.remoteScore = finalStatus.score ?? null;
+      record.remoteRank = finalStatus.rank ?? null;
+      store.upsertRun(record);
+    }
+
+    setPhase('completed', { finishedAt: new Date().toISOString() });
+    return record;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    setPhase('failed', { error: msg, finishedAt: new Date().toISOString() });
+    store.log('error', 'finish', `[${slug}] Finish gagal: ${msg}`);
+    return record;
+  }
 }
 
 /**
@@ -72,7 +472,7 @@ export interface HuntOptions {
  * 3. Source-bundle git workspace initialization (+ starter copy)
  * 4. Multi-harness AI coding build (or live strict-transcripts recording wrap)
  * 5. Local grading (grade-local) when supported
- * 6. Transcript bundling + PII redaction + pre-submit check
+ * 6. Transcript bundling + PII redaction + pre-submit check (attaches agy stream-json --session when applicable)
  * 7. Signed submission (source bundle)
  * 8. Status polling + automatic fix & resubmit loop on retryable rejections
  */
@@ -121,7 +521,6 @@ export async function executeBountyPipeline(
     store.log('info', 'pipeline', `Memulai pre-flight untuk bounty "${slug}"...`);
     setPhase('preflight');
 
-    // 1. Fetch competition details & requirements
     const [detail, requirements] = await Promise.all([
       api.getCompetition(slug),
       api.getRequirements(slug),
@@ -132,7 +531,6 @@ export async function executeBountyPipeline(
     record.rewardUsd = detail.rewardAmount || 0;
     store.upsertRun(record);
 
-    // Guard: Free-only check
     const isFree =
       (detail.entryFeeUsd === null || detail.entryFeeUsd === undefined || Number(detail.entryFeeUsd) === 0) &&
       (requirements.entry_fee === null || requirements.entry_fee === undefined);
@@ -147,13 +545,11 @@ export async function executeBountyPipeline(
       throw new Error(`Bounty "${slug}" saat ini tidak menerima submission (acceptingSubmissions=false).`);
     }
 
-    // Guard: Prerequisites
     const prereqCheck = checkPrerequisites(requirements.prerequisites ?? detail.prerequisites);
     if (!prereqCheck.met) {
       throw new Error(`Prerequisite belum terpenuhi: ${prereqCheck.missing.join('; ')}`);
     }
 
-    // Guard: Wallet & Auth (unless dry-run)
     const walletStatus = await getWalletStatus(config);
     if (!options.dryRun && (!walletStatus.keypairExists || !walletStatus.authenticated)) {
       throw new Error(
@@ -161,7 +557,6 @@ export async function executeBountyPipeline(
       );
     }
 
-    // Guard: Quota check (when authenticated)
     if (walletStatus.authenticated) {
       const quota = await api.getQuota(slug);
       if (quota.entry_fee?.due) {
@@ -174,7 +569,6 @@ export async function executeBountyPipeline(
       }
     }
 
-    // 2. Download & verify kit
     setPhase('downloading_kit');
     store.log('info', 'pipeline', `Mengunduh & memverifikasi kit SHA-256 untuk "${slug}"...`);
     const { kitDir, cliPath, verified } = await api.downloadAndVerifyKit(slug, kitParent);
@@ -185,44 +579,22 @@ export async function executeBountyPipeline(
       `Kit siap di ${kitDir} (integritas SHA-256: ${verified ? 'VERIFIED' : 'skipped'})`,
     );
 
-    // 3. Initialize bot workspace
     setPhase('initializing_workspace');
     mkdirSync(workspaceRoot, { recursive: true });
+    await initBotWorkspace({
+      botDir,
+      kitDir,
+      cliPath,
+      config,
+      keypairExists: walletStatus.keypairExists,
+      store,
+    });
+
     const envWithCreds: NodeJS.ProcessEnv = {
       ...process.env,
       MAKEFUN_ORIGIN: config.origin,
       MAKEFUN_CREDENTIALS: config.credentialsPath,
     };
-
-    const isFreshBot = !existsSync(join(botDir, '.git'));
-    if (isFreshBot) {
-      if (existsSync(botDir)) rmSync(botDir, { recursive: true, force: true });
-      mkdirSync(botDir, { recursive: true });
-      await runCmd('git', ['init', '-b', 'main'], { cwd: botDir });
-
-      if (walletStatus.keypairExists) {
-        const initRes = await runCmd(
-          process.execPath,
-          [cliPath, 'init', '--license', 'MIT', '--keypair', resolve(config.keypairPath)],
-          { cwd: botDir, env: envWithCreds },
-        );
-        if (initRes.exitCode !== 0) {
-          store.log('warn', 'pipeline', `cli/makefun.mjs init info: ${initRes.stderr.slice(0, 240)}`);
-        }
-      }
-
-      // Copy starter/ if provided by kit (without overwriting initialized LICENSE)
-      const starterDir = join(kitDir, 'starter');
-      if (existsSync(starterDir)) {
-        for (const entry of readdirSync(starterDir)) {
-          if (entry.toUpperCase() === 'LICENSE' && existsSync(join(botDir, 'LICENSE'))) {
-            continue;
-          }
-          cpSync(join(starterDir, entry), join(botDir, entry), { recursive: true });
-        }
-        store.log('info', 'pipeline', 'Starter template dari kit disalin ke workspace bot.');
-      }
-    }
 
     const strictTranscripts = Boolean(requirements.how_to_submit?.strict_transcripts);
     const hasLocalGrader = detail.reproduce !== null && detail.reproduce !== undefined;
@@ -246,11 +618,10 @@ export async function executeBountyPipeline(
 
     if (!chosenHarness) {
       throw new Error(
-        `Tidak ada AI coding harness yang terpasang di PATH (dicari: ${config.harness}). Install minimal salah satu: Claude Code (\`claude\`), Codex (\`codex\`), Gemini CLI (\`gemini\`), atau Antigravity (\`agy\`).`,
+        `Tidak ada AI coding harness CLI yang terpasang di PATH (dicari: ${config.harness}). Install salah satu (\`agy\`, \`claude\`, \`codex\`, \`gemini\`), atau gunakan mode Antigravity App via "makefun-hunter prepare ${slug}" lalu "makefun-hunter finish ${slug}".`,
       );
     }
 
-    // Main Build -> Grade -> Bundle -> Check -> Submit -> Auto-Fix loop
     let fixChecks: ProblemCheck[] | undefined;
     const maxAttempts = 1 + Math.max(0, config.maxFixRetries);
 
@@ -272,6 +643,11 @@ export async function executeBountyPipeline(
         fixChecks,
       });
 
+      const streamLogPath =
+        chosenHarness.id === 'agy'
+          ? join(workspaceRoot, `agy-stream-attempt-${attempt}.jsonl`)
+          : undefined;
+
       const harnessRes = await runHarnessSession({
         harness: chosenHarness.id,
         prompt,
@@ -281,6 +657,7 @@ export async function executeBountyPipeline(
         cliPath,
         botDir,
         strictTranscripts,
+        streamLogPath,
       });
 
       if (harnessRes.recordingId) {
@@ -301,7 +678,6 @@ export async function executeBountyPipeline(
       );
       record.commitSha = commitSha;
 
-      // 5. Local Grading (when supported)
       if (hasLocalGrader) {
         setPhase('grading_local');
         store.log('info', 'pipeline', `[${slug}] Menjalankan grade-local...`);
@@ -325,12 +701,15 @@ export async function executeBountyPipeline(
         );
       }
 
-      // 6. Bundle transcripts (for non-strict bounties) + Check
       const bundlePath = join(workspaceRoot, `transcripts-attempt-${attempt}.tar.gz`);
       if (!strictTranscripts) {
         setPhase('bundling');
         store.log('info', 'pipeline', `[${slug}] Membundle transcript sesi AI + redaksi data sensitif...`);
         const bundleArgs = [cliPath, 'bundle', '--repo', botDir, '--out', bundlePath];
+        if (harnessRes.streamLogPath && existsSync(harnessRes.streamLogPath)) {
+          bundleArgs.push('--session', harnessRes.streamLogPath);
+          store.log('info', 'pipeline', `[${slug}] Melampirkan Antigravity stream-json log ke bundle (--session).`);
+        }
         for (const term of config.redactTerms) {
           if (term.trim()) bundleArgs.push('--redact', term.trim());
         }
@@ -342,7 +721,6 @@ export async function executeBountyPipeline(
           store.log('warn', 'pipeline', `[${slug}] bundle warning: ${bundleRes.stderr.slice(0, 350)}`);
         }
 
-        // Run local pre-submit check
         setPhase('checking');
         const checkArgs = [
           cliPath,
@@ -374,7 +752,6 @@ export async function executeBountyPipeline(
         return record;
       }
 
-      // 7. Submit source bundle entry
       setPhase('submitting');
       store.log('info', 'pipeline', `[${slug}] Mengirim entry bertanda tangan Solana ke make.fun...`);
       const title = `${detail.title.slice(0, 60)} — ${chosenHarness.id} #${attempt}`;
@@ -404,8 +781,9 @@ export async function executeBountyPipeline(
       });
 
       const combinedOut = `${submitRes.stdout}\n${submitRes.stderr}`;
-      const subIdMatch = combinedOut.match(/submission[_\s-]*id["':\s]+([0-9a-f-]{20,})/i)
-        ?? combinedOut.match(/\/submissions\/([0-9a-f-]{20,})/i);
+      const subIdMatch =
+        combinedOut.match(/submission[_\s-]*id["':\s]+([0-9a-f-]{20,})/i) ??
+        combinedOut.match(/\/submissions\/([0-9a-f-]{20,})/i);
 
       if (submitRes.exitCode !== 0 && !subIdMatch) {
         throw new Error(`Submit gagal (exit ${submitRes.exitCode}): ${combinedOut.slice(0, 600)}`);
@@ -417,7 +795,6 @@ export async function executeBountyPipeline(
         store.log('success', 'pipeline', `[${slug}] Submission diterima! ID: ${record.submissionId}`);
       }
 
-      // 8. Poll submission status until checked/scored/rejected
       if (record.submissionId) {
         setPhase('polling');
         const finalStatus = await pollSubmissionUntilSettled(api, record.submissionId, store);
@@ -480,7 +857,6 @@ async function pollSubmissionUntilSettled(
       return latest;
     }
     store.log('info', 'pipeline', `Menunggu grading submission ${submissionId} (stage: ${stage})...`);
-    // Use make.fun long-poll events endpoint when available, else fallback sleep
     try {
       await api.getEvents({
         wait: 25,
