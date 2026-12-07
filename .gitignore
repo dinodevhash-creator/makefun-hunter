@@ -1,0 +1,11 @@
+node_modules/
+dist/
+workspaces/
+.makefun-hunter/
+makefun-hunter.config.json
+makefun-keypair.json
+*.keypair.json
+.env
+.env.*
+!.env.example
+*.log

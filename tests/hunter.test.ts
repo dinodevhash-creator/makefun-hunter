@@ -1,0 +1,283 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, it } from 'node:test';
+import {
+  getBase58Encoder,
+  getPublicKeyFromAddress,
+  getUtf8Encoder,
+  verifySignature,
+} from '@solana/kit';
+import { MakefunApiClient } from '../src/api.js';
+import { verifyAndSignClaimTransaction } from '../src/claimer.js';
+import { HunterStateStore, getDefaultConfig } from '../src/config.js';
+import { AutonomousHunterDaemon } from '../src/daemon.js';
+import { startDashboardServer } from '../src/dashboard.js';
+import { buildBountyPrompt, buildHarnessInvocation } from '../src/harnesses.js';
+import { scanOpportunities, scoreOpportunity } from '../src/scanner.js';
+import type { CompetitionSummary } from '../src/types.js';
+import {
+  buildSiwsKeyMessage,
+  generateKeypair,
+  getWalletAddress,
+  signUtf8MessageBase58,
+  writeCredentialsEntry,
+  getStoredCredential,
+  isCredentialLive,
+} from '../src/wallet.js';
+
+function makeTempDir(): string {
+  return mkdtempSync(join(tmpdir(), 'makefun-hunter-test-'));
+}
+
+describe('wallet & credentials security', () => {
+  it('generates a mode 0600 Solana keypair, never overwrites it, and produces valid Ed25519 signatures', async () => {
+    const dir = makeTempDir();
+    try {
+      const kpPath = join(dir, 'makefun-keypair.json');
+      const first = await generateKeypair(kpPath);
+      const second = await generateKeypair(kpPath);
+      assert.equal(first.address, second.address);
+      assert.ok(first.address.length >= 32 && first.address.length <= 44);
+
+      const st = statSync(kpPath);
+      assert.equal(st.mode & 0o077, 0, 'keypair must be owner-readable only (0600)');
+
+      const derived = await getWalletAddress(kpPath);
+      assert.equal(derived, first.address);
+
+      const msg = buildSiwsKeyMessage({
+        domain: 'make.fun',
+        uri: 'https://make.fun',
+        walletAddress: first.address,
+        statement: 'Create an API key for your make.fun account. No transaction, no fee.',
+        chainId: 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp',
+        nonce: 'abc12345',
+        issuedAt: '2026-12-07T00:00:00.000Z',
+        expirationTime: '2026-12-07T00:10:00.000Z',
+      });
+      assert.ok(msg.includes('make.fun wants you to sign in with your Solana account:'));
+
+      const sigBase58 = await signUtf8MessageBase58(kpPath, msg);
+      const pubKey = await getPublicKeyFromAddress(first.address as Parameters<typeof getPublicKeyFromAddress>[0]);
+      const valid = await verifySignature(
+        pubKey,
+        getBase58Encoder().encode(sigBase58) as Parameters<typeof verifySignature>[1],
+        getUtf8Encoder().encode(msg),
+      );
+      assert.equal(valid, true);
+
+      // Verify credentials storage and live check
+      const credsPath = join(dir, 'credentials');
+      const cfg = { ...getDefaultConfig(dir), credentialsPath: credsPath };
+      writeCredentialsEntry(credsPath, cfg.origin, {
+        key: 'af_' + 'A'.repeat(64),
+        expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+        wallet: first.address,
+        user_id: 'usr_test',
+        handle: 'test-falcon',
+        saved_at: new Date().toISOString(),
+        keypair_file: kpPath,
+      });
+      const loaded = getStoredCredential(cfg);
+      assert.equal(loaded?.handle, 'test-falcon');
+      assert.equal(isCredentialLive(loaded), true);
+      assert.equal(statSync(credsPath).mode & 0o077, 0, 'credentials file must be mode 0600');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('ROI opportunity scorer', () => {
+  const now = Date.parse('2026-12-07T15:00:00.000Z');
+  const config = getDefaultConfig();
+
+  const freeBigCode: CompetitionSummary = {
+    id: 'c1',
+    slug: 'free-big-code',
+    title: 'Fastest Solver',
+    category: 'Code',
+    rewardAmount: 250,
+    paidPlaces: 50,
+    entryFeeUsd: null,
+    submissionCount: 40,
+    publishedAt: '2026-12-06T00:00:00.000Z',
+    deadline: '2026-12-08T15:00:00.000Z',
+  };
+
+  const paidBounty: CompetitionSummary = {
+    ...freeBigCode,
+    id: 'c2',
+    slug: 'paid-bounty',
+    entryFeeUsd: '0.50',
+  };
+
+  it('ranks high-reward, high-paid-places free bounties highly and skips paid bounties when freeOnly=true', () => {
+    const freeScore = scoreOpportunity(freeBigCode, config, { nowMs: now });
+    const paidScore = scoreOpportunity(paidBounty, config, { nowMs: now });
+
+    assert.equal(freeScore.eligible, true);
+    assert.equal(freeScore.recommendedAction, 'hunt');
+    assert.ok(freeScore.score >= 70, `expected high score, got ${freeScore.score}`);
+
+    assert.equal(paidScore.eligible, false);
+    assert.equal(paidScore.recommendedAction, 'skip');
+    assert.ok(paidScore.ineligibleReasons.some((r) => r.includes('Berbayar')));
+  });
+
+  it('marks upcoming bounties as watch_upcoming', () => {
+    const upcoming: CompetitionSummary = {
+      ...freeBigCode,
+      slug: 'upcoming-game',
+      publishedAt: '2026-12-07T17:00:00.000Z',
+      deadline: '2026-12-08T17:00:00.000Z',
+      submissionCount: 0,
+    };
+    const res = scoreOpportunity(upcoming, config, { nowMs: now });
+    assert.equal(res.isUpcoming, true);
+    assert.equal(res.eligible, true);
+    assert.equal(res.recommendedAction, 'watch_upcoming');
+  });
+});
+
+describe('multi-harness adapter', () => {
+  it('builds valid CLI invocations for claude, codex, gemini, and agy', () => {
+    const cfg = getDefaultConfig();
+    assert.equal(buildHarnessInvocation('claude', 'hello', cfg).command, 'claude');
+    assert.equal(buildHarnessInvocation('codex', 'hello', cfg).command, 'codex');
+    assert.equal(buildHarnessInvocation('gemini', 'hello', cfg).command, 'gemini');
+    assert.equal(buildHarnessInvocation('agy', 'hello', cfg).command, 'agy');
+
+    const prompt = buildBountyPrompt({
+      competition: {
+        id: 'x',
+        slug: 'demo-bounty',
+        title: 'Demo Bounty',
+        category: 'Code',
+        rewardAmount: 100,
+        paidPlaces: 20,
+        entryFeeUsd: null,
+        submissionCount: 5,
+        publishedAt: '2026-12-06T00:00:00.000Z',
+        deadline: '2026-12-08T00:00:00.000Z',
+      },
+      requirements: {},
+      kitDir: '/tmp/kit',
+      botDir: '/tmp/bot',
+      hasLocalGrader: true,
+    });
+    assert.ok(prompt.includes('grade-local'));
+    assert.ok(prompt.includes('thinking_reproduces'));
+  });
+});
+
+describe('claim transaction safety guardrails', () => {
+  it('refuses to sign when claimant wallet mismatches local keypair or sol_top_up is unauthorized', async () => {
+    const dir = makeTempDir();
+    try {
+      const kpPath = join(dir, 'makefun-keypair.json');
+      const { address } = await generateKeypair(kpPath);
+
+      await assert.rejects(
+        () =>
+          verifyAndSignClaimTransaction({
+            ticket: {
+              claim_id: 'clm_1',
+              escrow: '11111111111111111111111111111111',
+              program_id: '11111111111111111111111111111111',
+              mint: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
+              decimals: 6,
+              claimant: 'DifferentWallet1111111111111111111111111111',
+              amount_base_units: '10000000',
+            },
+            clearance: {
+              transaction: 'AAAA',
+              fee_payer: address,
+            },
+            keypairPath: kpPath,
+            maxSolDeductBaseUnits: null,
+          }),
+        /Refused to sign claim transaction/,
+      );
+
+      await assert.rejects(
+        () =>
+          verifyAndSignClaimTransaction({
+            ticket: {
+              claim_id: 'clm_2',
+              escrow: '11111111111111111111111111111111',
+              program_id: '11111111111111111111111111111111',
+              mint: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
+              decimals: 6,
+              claimant: address,
+              amount_base_units: '10000000',
+            },
+            clearance: {
+              transaction: 'AAAA',
+              fee_payer: 'HotWallet1111111111111111111111111111111111',
+              sol_top_up: {
+                deduct_base_units: '9000000',
+                receive_base_units: '1000000',
+                lamports: '2500000',
+              },
+            },
+            keypairPath: kpPath,
+            maxSolDeductBaseUnits: 5_000_000n,
+          }),
+        /exceeds max allowed/,
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('dashboard server & live make.fun API integration', () => {
+  it('serves dashboard HTML and /api/overview JSON cleanly', async () => {
+    const dir = makeTempDir();
+    try {
+      const cfg = getDefaultConfig(dir);
+      const store = new HunterStateStore(dir);
+      const api = new MakefunApiClient(cfg);
+      const daemon = new AutonomousHunterDaemon(api, cfg, store);
+
+      const handle = await startDashboardServer({
+        api,
+        config: cfg,
+        store,
+        daemon,
+        port: 0,
+      });
+
+      try {
+        const htmlRes = await fetch(`${handle.url}/`);
+        assert.equal(htmlRes.status, 200);
+        const html = await htmlRes.text();
+        assert.ok(html.includes('makefun-hunter'));
+
+        const ovRes = await fetch(`${handle.url}/api/overview`);
+        assert.equal(ovRes.status, 200);
+        const ov = (await ovRes.json()) as { wallet: unknown; harnesses: unknown[] };
+        assert.ok(Array.isArray(ov.harnesses));
+        assert.equal(ov.harnesses.length, 4);
+      } finally {
+        await handle.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('scans live open free bounties from https://make.fun', async () => {
+    const cfg = getDefaultConfig();
+    const api = new MakefunApiClient(cfg);
+    const opps = await scanOpportunities(api, cfg, { enrichTopN: 3 });
+    assert.ok(Array.isArray(opps));
+    for (const o of opps) {
+      assert.equal(o.isFree, true, 'freeOnly=true must only return free bounties');
+      assert.equal(o.eligible, true);
+    }
+  });
+});

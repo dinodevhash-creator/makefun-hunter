@@ -1,0 +1,32 @@
+{
+  "name": "makefun-hunter",
+  "version": "1.0.0",
+  "description": "Autonomous AI Bounty Hunter Agent for make.fun — discovers high-ROI free coding bounties, orchestrates multi-harness AI coding sessions (Claude Code, Codex, Gemini CLI, Antigravity), locally grades, bundles transcripts, submits entries, and auto-claims USDC rewards on Solana.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "bin": {
+    "makefun-hunter": "./dist/src/cli.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "dev": "tsx src/cli.ts",
+    "start": "node dist/src/cli.js",
+    "scan": "node dist/src/cli.js scan",
+    "dashboard": "node dist/src/cli.js dashboard",
+    "daemon": "node dist/src/cli.js daemon",
+    "test": "npm run build && node --test dist/tests/*.test.js"
+  },
+  "dependencies": {
+    "@makedotfun/sdk": "^0.2.0",
+    "@solana/kit": "8.5.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.8.0"
+  }
+}

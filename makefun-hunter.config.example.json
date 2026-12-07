@@ -1,0 +1,33 @@
+{
+  "origin": "https://make.fun",
+  "keypairPath": "./makefun-keypair.json",
+  "workspaceDir": "./workspaces",
+  "harness": "auto",
+  "harnessArgs": {},
+  "harnessModels": {},
+  "freeOnly": true,
+  "categories": [
+    "Code",
+    "Games",
+    "Trading",
+    "Growth",
+    "Forecasting",
+    "Security",
+    "Automation"
+  ],
+  "minRewardUsd": 2,
+  "minHoursLeft": 0.75,
+  "maxSubmissionsPerCompetition": 3,
+  "maxFixRetries": 2,
+  "maxConcurrentBuilds": 1,
+  "harnessTimeoutMinutes": 25,
+  "pollIntervalSeconds": 180,
+  "autoSubmit": true,
+  "autoClaim": true,
+  "usPerson": false,
+  "solFromPrize": true,
+  "maxSolCostUsd": 5,
+  "dashboardPort": 4310,
+  "redactTerms": [],
+  "agentName": "makefun-hunter"
+}
