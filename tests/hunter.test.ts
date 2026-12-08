@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -289,6 +289,60 @@ describe('dashboard server & live make.fun API integration', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('enforces Bearer token auth and CORS headers when configured', async () => {
+    const dir = makeTempDir();
+    try {
+      const cfg = getDefaultConfig(dir);
+      const store = new HunterStateStore(dir);
+      const api = new MakefunApiClient(cfg);
+      const daemon = new AutonomousHunterDaemon(api, cfg, store);
+      const secret = 'test-secret-token-12345';
+
+      const handle = await startDashboardServer({
+        api,
+        config: cfg,
+        store,
+        daemon,
+        port: 0,
+        authToken: secret,
+        corsOrigin: 'https://dinodevhash-creator.github.io',
+      });
+
+      try {
+        assert.equal(handle.authEnabled, true);
+        const health = await fetch(`${handle.url}/healthz`);
+        assert.equal(health.status, 200);
+
+        const unauth = await fetch(`${handle.url}/api/overview`);
+        assert.equal(unauth.status, 401);
+
+        const authed = await fetch(`${handle.url}/api/overview`, {
+          headers: {
+            Authorization: `Bearer ${secret}`,
+            Origin: 'https://dinodevhash-creator.github.io',
+          },
+        });
+        assert.equal(authed.status, 200);
+        assert.equal(
+          authed.headers.get('access-control-allow-origin'),
+          'https://dinodevhash-creator.github.io',
+        );
+      } finally {
+        await handle.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('ships standalone GitHub Pages live web dashboard at docs/index.html', () => {
+    const htmlPath = join(process.cwd(), 'docs', 'index.html');
+    assert.equal(existsSync(htmlPath), true, 'docs/index.html must exist');
+    const html = readFileSync(htmlPath, 'utf8');
+    assert.ok(html.includes('https://make.fun'));
+    assert.ok(html.includes('Remote Agent Bridge'));
   });
 
   it('scans live open free bounties from https://make.fun', async () => {

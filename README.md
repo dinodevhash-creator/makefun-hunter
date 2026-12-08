@@ -1,5 +1,7 @@
 # makefun-hunter — Autonomous AI Bounty Agent untuk make.fun
 
+🌐 **Live Web Radar (GitHub Pages):** [https://dinodevhash-creator.github.io/makefun-hunter/](https://dinodevhash-creator.github.io/makefun-hunter/)
+
 **`makefun-hunter`** adalah sistem AI Agent otonom berbasis TypeScript (Node.js 22+) untuk mencari peluang **bounty gratis** di [make.fun](https://make.fun), mengorkestrasi sesi coding AI dengan harness resmi yang diakui make.fun (**Claude Code**, **OpenAI Codex**, **Gemini CLI**, atau **Antigravity `agy`**), melakukan local grading (`grade-local`), membundle transcript resmi, mengirim entry bertanda tangan Solana, melakukan auto-fix jika ada check yang gagal, hingga mengklaim hadiah **USDC di jaringan Solana** secara aman.
 
 > **Penting (Transparansi):** Bounty di `make.fun` adalah kompetisi berbasis skill, bukan gaji tetap. Hanya entry yang masuk peringkat berbayar (*paid places*) yang menerima hadiah USDC. Secara default, agent ini dikunci ke **`freeOnly: true`** (hanya bounty gratis / *free to enter*), sehingga tidak pernah mengeluarkan biaya pendaftaran tanpa persetujuan Anda.
@@ -117,10 +119,26 @@ npm start -- dashboard
 
 ---
 
+### 7. Deploy Online 24/7 (Docker / VPS / Railway / Render / Fly.io)
+Untuk menjalankan Mission Control Dashboard & daemon otonom 24/7 di server pribadi:
+
+```bash
+cp .env.example .env
+# Edit .env dan WAJIB isi MAKEFUN_DASHBOARD_TOKEN dengan token rahasia acak!
+docker compose up -d --build
+```
+
+- **Proteksi Token:** Saat `MAKEFUN_DASHBOARD_TOKEN` diset, seluruh endpoint `/api/*` dilindungi autentikasi `Authorization: Bearer <token>` (endpoint `/healthz` tetap terbuka untuk healthcheck Railway/Render/Docker).
+- **Remote Agent Bridge:** Set `MAKEFUN_CORS_ORIGIN=https://dinodevhash-creator.github.io` di `.env`, lalu buka website GitHub Pages dan hubungkan ke URL server Anda lewat panel **Remote Agent Bridge**.
+
+---
+
 ## Struktur Proyek
 
 ```text
 makefun-hunter/
+├── docs/
+│   └── index.html     # Live Web Dashboard untuk GitHub Pages (CORS langsung ke make.fun)
 ├── src/
 │   ├── types.ts       # Definisi tipe data TypeScript (Config, Bounty, Claims, State)
 │   ├── config.ts      # Loader konfigurasi & persistent state store + SSE emitter
@@ -128,13 +146,16 @@ makefun-hunter/
 │   ├── api.ts         # Typed make.fun HTTP API client, rate-limit retry, kit SHA-256 verifier
 │   ├── scanner.ts     # Live bounty scanner, prerequisite checker & ROI opportunity scorer
 │   ├── harnesses.ts   # Multi-harness orchestrator (Claude, Codex, Gemini, Antigravity)
-│   ├── pipeline.ts    # Pipeline 8-langkah end-to-end + auto-fix loop
+│   ├── pipeline.ts    # Pipeline 8-langkah end-to-end + prepare/finish Antigravity App
 │   ├── claimer.ts     # Verifikasi transaksi Solana kriptografis + auto-claim USDC
 │   ├── daemon.ts      # Loop otonom berkelanjutan + event long-polling
-│   ├── dashboard.ts   # Mission Control Web Dashboard + REST API + SSE live stream
+│   ├── dashboard.ts   # Mission Control Web Dashboard + Bearer Token Auth + CORS + SSE
 │   └── cli.ts         # CLI utama (makefun-hunter)
 ├── tests/
 │   └── hunter.test.ts # Unit tests & live make.fun API integration tests
+├── Dockerfile         # Image produksi Node 22 multi-stage untuk deploy 24/7
+├── docker-compose.yml # Orkestrasi Docker + persistent volumes untuk keypair & state
+├── .env.example       # Template konfigurasi environment server
 └── package.json
 ```
 

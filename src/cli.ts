@@ -356,7 +356,10 @@ async function main(): Promise<void> {
 
     case 'dashboard': {
       const portFlag = getFlag(args, '--port');
-      const port = portFlag ? Number(portFlag) : config.dashboardPort;
+      const hostFlag = getFlag(args, '--host');
+      const tokenFlag = getFlag(args, '--token');
+      const corsFlag = getFlag(args, '--cors-origin');
+      const port = portFlag ? Number(portFlag) : undefined;
       const daemon = new AutonomousHunterDaemon(api, config, store);
       const handle = await startDashboardServer({
         api,
@@ -364,9 +367,13 @@ async function main(): Promise<void> {
         store,
         daemon,
         port,
+        host: hostFlag,
+        authToken: tokenFlag !== undefined ? tokenFlag : undefined,
+        corsOrigin: corsFlag !== undefined ? corsFlag : undefined,
         configPath,
       });
-      console.log(`✓ makefun-hunter Mission Control Dashboard berjalan di ${handle.url}`);
+      console.log(`✓ makefun-hunter Mission Control Dashboard berjalan di ${handle.url} (bind ${handle.host}:${handle.port})`);
+      console.log(`  Proteksi Token : ${handle.authEnabled ? 'AKTIF (Bearer token diperlukan)' : 'Nonaktif (disarankan set MAKEFUN_DASHBOARD_TOKEN saat online)'}`);
       console.log('  Tekan Ctrl+C untuk berhenti.');
       process.on('SIGINT', async () => {
         daemon.stop();

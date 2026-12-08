@@ -1,3 +1,4 @@
+import { timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { ConcreteHarnessId, HunterConfig, OpportunityScore } from './types.js';
 import type { MakefunApiClient } from './api.js';
@@ -18,6 +19,45 @@ import {
   registerStandaloneAgent,
   startAgentConnect,
 } from './wallet.js';
+
+function applyCorsHeaders(
+  req: IncomingMessage,
+  res: ServerResponse,
+  corsOrigin: string | null,
+): void {
+  if (!corsOrigin) return;
+  const reqOrigin = req.headers.origin;
+  const allowed =
+    corsOrigin === '*'
+      ? '*'
+      : corsOrigin
+          .split(',')
+          .map((s) => s.trim())
+          .includes(reqOrigin ?? '')
+        ? reqOrigin!
+        : null;
+  if (allowed) {
+    res.setHeader('access-control-allow-origin', allowed);
+    res.setHeader('access-control-allow-methods', 'GET, POST, PATCH, OPTIONS');
+    res.setHeader('access-control-allow-headers', 'Authorization, Content-Type');
+    res.setHeader('vary', 'Origin');
+  }
+}
+
+function isAuthorized(req: IncomingMessage, url: URL, expectedToken: string | null): boolean {
+  if (!expectedToken) return true;
+  const authHeader = req.headers.authorization || '';
+  let candidate = '';
+  if (authHeader.startsWith('Bearer ')) {
+    candidate = authHeader.slice(7).trim();
+  } else {
+    candidate = (url.searchParams.get('token') || '').trim();
+  }
+  const a = Buffer.from(candidate, 'utf8');
+  const b = Buffer.from(expectedToken, 'utf8');
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
 
 function sendJson(res: ServerResponse, status: number, data: unknown): void {
   const body = JSON.stringify(data);
@@ -40,8 +80,10 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
 
 export interface DashboardServerHandle {
   server: Server;
+  host: string;
   port: number;
   url: string;
+  authEnabled: boolean;
   close: () => Promise<void>;
 }
 
@@ -51,10 +93,22 @@ export async function startDashboardServer(params: {
   store: HunterStateStore;
   daemon: AutonomousHunterDaemon;
   port?: number;
+  host?: string;
+  authToken?: string | null;
+  corsOrigin?: string | null;
   configPath?: string;
 }): Promise<DashboardServerHandle> {
   const { api, config, store, daemon, configPath } = params;
-  const port = params.port ?? config.dashboardPort;
+  const port = params.port ?? Number(process.env.PORT || config.dashboardPort);
+  const host = params.host ?? (process.env.MAKEFUN_DASHBOARD_HOST?.trim() || '127.0.0.1');
+  const authToken =
+    params.authToken !== undefined
+      ? params.authToken
+      : process.env.MAKEFUN_DASHBOARD_TOKEN?.trim() || null;
+  const corsOrigin =
+    params.corsOrigin !== undefined
+      ? params.corsOrigin
+      : process.env.MAKEFUN_CORS_ORIGIN?.trim() || null;
   let cachedOpportunities: OpportunityScore[] = daemon.getLatestOpportunities();
   const sseClients = new Set<ServerResponse>();
 
@@ -77,10 +131,29 @@ export async function startDashboardServer(params: {
     const url = new URL(req.url || '/', `http://127.0.0.1:${port}`);
     const pathname = url.pathname;
 
+    applyCorsHeaders(req, res, corsOrigin);
+    if (method === 'OPTIONS') {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+
     try {
+      if (method === 'GET' && pathname === '/healthz') {
+        sendJson(res, 200, { ok: true, service: 'makefun-hunter', authEnabled: Boolean(authToken) });
+        return;
+      }
+
       if (method === 'GET' && pathname === '/') {
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
         res.end(renderDashboardHtml());
+        return;
+      }
+
+      if (pathname.startsWith('/api/') && !isAuthorized(req, url, authToken)) {
+        sendJson(res, 401, {
+          error: 'Unauthorized: sertakan header Authorization: Bearer <MAKEFUN_DASHBOARD_TOKEN>',
+        });
         return;
       }
 
@@ -286,17 +359,20 @@ export async function startDashboardServer(params: {
 
   await new Promise<void>((resolveListen, rejectListen) => {
     server.once('error', rejectListen);
-    server.listen(port, '127.0.0.1', () => resolveListen());
+    server.listen(port, host, () => resolveListen());
   });
 
   const addr = server.address();
   const actualPort = typeof addr === 'object' && addr ? addr.port : port;
-  const url = `http://localhost:${actualPort}`;
+  const displayHost = host === '0.0.0.0' ? 'localhost' : host;
+  const url = `http://${displayHost}:${actualPort}`;
 
   return {
     server,
+    host,
     port: actualPort,
     url,
+    authEnabled: Boolean(authToken),
     close: async () => {
       for (const c of sseClients) {
         try {
@@ -597,8 +673,28 @@ export function renderDashboardHtml(): string {
       }).join('');
     }
 
+    let authToken = sessionStorage.getItem('mf_dash_token') || '';
+
+    function authHeaders(extra = {}) {
+      return authToken ? { ...extra, Authorization: 'Bearer ' + authToken } : extra;
+    }
+
+    async function apiFetch(path, opts = {}) {
+      const res = await fetch(path, { ...opts, headers: authHeaders(opts.headers || {}) });
+      if (res.status === 401) {
+        const entered = prompt('Dashboard dilindungi MAKEFUN_DASHBOARD_TOKEN. Masukkan token akses:');
+        if (entered) {
+          authToken = entered.trim();
+          sessionStorage.setItem('mf_dash_token', authToken);
+          return fetch(path, { ...opts, headers: authHeaders(opts.headers || {}) });
+        }
+      }
+      return res;
+    }
+
     async function loadOverview() {
-      const res = await fetch('/api/overview');
+      const res = await apiFetch('/api/overview');
+      if (!res.ok) return;
       const data = await res.json();
 
       const w = data.wallet;
@@ -636,7 +732,7 @@ export function renderDashboardHtml(): string {
     }
 
     async function postJson(path, body = {}) {
-      const res = await fetch(path, {
+      const res = await apiFetch(path, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(body),
@@ -698,18 +794,21 @@ export function renderDashboardHtml(): string {
       try { await postJson('/api/daemon/stop'); await loadOverview(); } catch (e) { alert(e.message); }
     };
 
-    const sse = new EventSource('/api/stream');
-    sse.addEventListener('connected', () => { $('sseStatus').textContent = 'SSE Live'; $('sseStatus').className = 'pill ok'; });
-    sse.addEventListener('log', (ev) => appendLog(JSON.parse(ev.data)));
-    sse.addEventListener('state', (ev) => {
-      const st = JSON.parse(ev.data);
-      renderRuns(st.runs || []);
-      $('daemonBadge').textContent = st.daemonRunning ? 'Daemon: RUNNING' : 'Daemon: IDLE';
-      $('daemonBadge').className = 'pill ' + (st.daemonRunning ? 'ok' : '');
-    });
-    sse.onerror = () => { $('sseStatus').textContent = 'Reconnecting...'; $('sseStatus').className = 'pill warn'; };
+    function connectSse() {
+      const qs = authToken ? '?token=' + encodeURIComponent(authToken) : '';
+      const sse = new EventSource('/api/stream' + qs);
+      sse.addEventListener('connected', () => { $('sseStatus').textContent = 'SSE Live'; $('sseStatus').className = 'pill ok'; });
+      sse.addEventListener('log', (ev) => appendLog(JSON.parse(ev.data)));
+      sse.addEventListener('state', (ev) => {
+        const st = JSON.parse(ev.data);
+        renderRuns(st.runs || []);
+        $('daemonBadge').textContent = st.daemonRunning ? 'Daemon: RUNNING' : 'Daemon: IDLE';
+        $('daemonBadge').className = 'pill ' + (st.daemonRunning ? 'ok' : '');
+      });
+      sse.onerror = () => { $('sseStatus').textContent = 'Reconnecting...'; $('sseStatus').className = 'pill warn'; };
+    }
 
-    loadOverview().then(() => $('btnScan').click());
+    loadOverview().then(() => { connectSse(); $('btnScan').click(); });
   </script>
 </body>
 </html>`;

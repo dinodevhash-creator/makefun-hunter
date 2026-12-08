@@ -1,0 +1,671 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>makefun-hunter — Live AI Bounty Radar & Mission Control</title>
+  <meta name="description" content="Radar live bounty gratis make.fun dengan skor ROI 0-100, generator prompt Antigravity/Claude/Codex, dan Remote Agent Bridge untuk auto-claim USDC di Solana." />
+  <style>
+    :root {
+      --bg: #070a11;
+      --surface: #101625;
+      --surface-2: #172136;
+      --border: rgba(148, 163, 184, 0.16);
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #e11d8a;
+      --solana: #9945ff;
+      --emerald: #10b981;
+      --warn: #f59e0b;
+      --danger: #ef4444;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+      background:
+        radial-gradient(circle at 10% 0%, rgba(225, 29, 138, 0.16), transparent 36%),
+        radial-gradient(circle at 90% 4%, rgba(153, 69, 255, 0.16), transparent 38%),
+        radial-gradient(circle at 50% 100%, rgba(16, 185, 129, 0.08), transparent 45%),
+        var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      min-height: 100vh;
+    }
+    a { color: #f472b6; text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .container { max-width: 1320px; margin: 0 auto; padding: 24px 18px 72px; }
+    header {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 16px; padding-bottom: 20px; border-bottom: 1px solid var(--border); margin-bottom: 20px;
+    }
+    .brand { display: flex; align-items: center; gap: 14px; }
+    .logo {
+      width: 46px; height: 46px; border-radius: 13px;
+      background: linear-gradient(135deg, var(--accent), var(--solana));
+      display: grid; place-items: center; font-weight: 800; font-size: 18px; letter-spacing: -0.02em;
+      box-shadow: 0 10px 28px rgba(225, 29, 138, 0.35);
+    }
+    .brand h1 { font-size: 21px; letter-spacing: -0.02em; }
+    .brand p { font-size: 13px; color: var(--muted); }
+    .actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    button, .btn-link {
+      border: 1px solid var(--border); background: var(--surface-2); color: var(--text);
+      padding: 9px 14px; border-radius: 10px; font-size: 13px; font-weight: 600;
+      cursor: pointer; transition: all 0.16s ease; display: inline-flex; align-items: center; gap: 6px;
+      text-decoration: none;
+    }
+    button:hover, .btn-link:hover { border-color: rgba(255,255,255,0.32); transform: translateY(-1px); text-decoration: none; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
+    .btn-primary { background: linear-gradient(135deg, var(--accent), #c026d3); border: none; color: #fff; }
+    .btn-emerald { background: linear-gradient(135deg, #059669, var(--emerald)); border: none; color: #fff; }
+    .btn-danger { background: rgba(239, 68, 68, 0.16); border-color: rgba(239, 68, 68, 0.45); color: #fca5a5; }
+    .btn-sm { padding: 5px 10px; font-size: 12px; border-radius: 8px; }
+    .banner {
+      background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.32);
+      border-radius: 12px; padding: 12px 15px; font-size: 12.5px; color: #fde68a; margin-bottom: 20px;
+    }
+    .kpi-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 14px; margin-bottom: 20px;
+    }
+    .card {
+      background: rgba(16, 22, 37, 0.88); backdrop-filter: blur(12px);
+      border: 1px solid var(--border); border-radius: 14px; padding: 18px;
+    }
+    .kpi-label { font-size: 11.5px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
+    .kpi-value { font-size: 26px; font-weight: 700; margin-top: 6px; letter-spacing: -0.02em; }
+    .kpi-sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px;
+      border-radius: 999px; font-size: 11px; font-weight: 600;
+      background: rgba(148, 163, 184, 0.14); color: var(--muted);
+    }
+    .pill.ok { background: rgba(16, 185, 129, 0.16); color: #6ee7b7; }
+    .pill.warn { background: rgba(245, 158, 11, 0.16); color: #fcd34d; }
+    .pill.accent { background: rgba(225, 29, 138, 0.18); color: #f9a8d4; }
+    .pill.solana { background: rgba(153, 69, 255, 0.18); color: #d8b4fe; }
+    .toolbar {
+      display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between;
+      margin-bottom: 16px;
+    }
+    .filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .cat-btn {
+      padding: 6px 11px; border-radius: 999px; font-size: 12px; background: rgba(148,163,184,0.1);
+      border: 1px solid var(--border); color: var(--muted);
+    }
+    .cat-btn.active { background: rgba(225, 29, 138, 0.22); border-color: rgba(225, 29, 138, 0.55); color: #fbcfe8; }
+    input[type="text"], input[type="password"], select {
+      background: #0b101d; border: 1px solid var(--border); color: var(--text);
+      padding: 8px 12px; border-radius: 9px; font-size: 13px; outline: none;
+    }
+    input:focus, select:focus { border-color: var(--accent); }
+    .grid-main { display: grid; grid-template-columns: 1.65fr 1fr; gap: 18px; align-items: start; }
+    @media (max-width: 1020px) { .grid-main { grid-template-columns: 1fr; } }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th {
+      text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em;
+      color: var(--muted); padding: 10px 8px; border-bottom: 1px solid var(--border);
+    }
+    td { padding: 12px 8px; border-bottom: 1px solid rgba(148, 163, 184, 0.08); vertical-align: top; }
+    tr:hover td { background: rgba(255, 255, 255, 0.025); }
+    .score-bar { width: 72px; height: 7px; border-radius: 999px; background: rgba(148,163,184,0.18); overflow: hidden; margin-top: 5px; }
+    .score-fill { height: 100%; background: linear-gradient(90deg, var(--solana), var(--emerald)); }
+    .code-box {
+      background: #060911; border: 1px solid var(--border); border-radius: 10px;
+      padding: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px; color: #e2e8f0; white-space: pre-wrap; word-break: break-word;
+      max-height: 220px; overflow-y: auto;
+    }
+    .section-title { font-size: 16px; font-weight: 700; margin-bottom: 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .bridge-form { display: flex; flex-direction: column; gap: 10px; }
+    .modal-backdrop {
+      position: fixed; inset: 0; background: rgba(2, 6, 23, 0.78); backdrop-filter: blur(6px);
+      display: none; align-items: center; justify-content: center; padding: 16px; z-index: 50;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      width: 100%; max-width: 780px; max-height: 90vh; overflow-y: auto;
+      background: #0f1626; border: 1px solid rgba(148, 163, 184, 0.25); border-radius: 16px;
+      padding: 22px; box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+    }
+    .modal-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 14px; }
+    .bands-grid { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 16px; }
+    .band-chip {
+      background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.3);
+      padding: 5px 10px; border-radius: 8px; font-size: 12px;
+    }
+    .toast {
+      position: fixed; bottom: 20px; right: 20px; background: #10b981; color: #052e16;
+      font-weight: 700; font-size: 13px; padding: 10px 16px; border-radius: 10px;
+      box-shadow: 0 10px 28px rgba(16,185,129,0.35); opacity: 0; pointer-events: none;
+      transition: opacity 0.2s ease; z-index: 60;
+    }
+    .toast.show { opacity: 1; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="brand">
+        <div class="logo">MF</div>
+        <div>
+          <h1>makefun-hunter — Live AI Bounty Radar</h1>
+          <p>Scanner Live make.fun • Skor ROI 0–100 • Generator Prompt Antigravity / Claude / Codex • Remote Agent Bridge</p>
+        </div>
+      </div>
+      <div class="actions">
+        <span id="liveStatus" class="pill ok">● Live make.fun API</span>
+        <button id="btnRefresh" class="btn-primary">🔄 Refresh Radar</button>
+        <a class="btn-link" href="https://make.fun" target="_blank" rel="noopener">🌐 Buka make.fun</a>
+        <a class="btn-link" href="https://github.com/dinodevhash-creator/makefun-hunter" target="_blank" rel="noopener">⭐ GitHub Repo</a>
+      </div>
+    </header>
+
+    <div class="banner">
+      <strong>Transparansi & Keamanan:</strong> Website publik ini membaca data bounty terbuka langsung dari API <code>make.fun</code> di browser Anda tanpa menyimpan wallet atau API key. Bounty di <code>make.fun</code> adalah kompetisi berbasis skill — hadiah USDC hanya untuk peringkat berbayar (<em>paid places</em>). Untuk eksekusi otomatis 24/7 &amp; auto-claim USDC, jalankan <code>makefun-hunter</code> secara lokal atau via Docker lalu hubungkan lewat panel <strong>Remote Agent Bridge</strong>.
+    </div>
+
+    <div class="kpi-grid">
+      <div class="card">
+        <div class="kpi-label">Bounty Gratis Aktif</div>
+        <div class="kpi-value" id="kpiCount">...</div>
+        <div class="kpi-sub" id="kpiUpdated">Memuat dari make.fun...</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">Total Prize Pool Aktif</div>
+        <div class="kpi-value" id="kpiPool">$0</div>
+        <div class="kpi-sub" id="kpiPlaces">Total 0 posisi berbayar</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">Peluang ROI Terbaik Sekarang</div>
+        <div class="kpi-value" id="kpiTopScore">-</div>
+        <div class="kpi-sub" id="kpiTopTitle">Menghitung skor...</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">Remote Agent Bridge (24/7)</div>
+        <div class="kpi-value" id="kpiBridge">Offline</div>
+        <div class="kpi-sub" id="kpiBridgeSub">Sambungkan ke server Docker/VPS Anda</div>
+      </div>
+    </div>
+
+    <div class="grid-main">
+      <div class="card">
+        <div class="section-title">
+          <span>🎯 Live Radar Bounty Gratis (Ranked by ROI Score)</span>
+          <span class="pill accent" id="countBadge">0 hasil</span>
+        </div>
+
+        <div class="toolbar">
+          <div class="filters" id="catFilters">
+            <button class="cat-btn active" data-cat="ALL">Semua</button>
+            <button class="cat-btn" data-cat="Code">Code</button>
+            <button class="cat-btn" data-cat="Games">Games</button>
+            <button class="cat-btn" data-cat="Trading">Trading</button>
+            <button class="cat-btn" data-cat="Growth">Growth</button>
+            <button class="cat-btn" data-cat="Forecasting">Forecasting</button>
+          </div>
+          <div class="filters">
+            <input id="searchInput" type="text" placeholder="Cari judul atau slug..." style="width:190px" />
+            <select id="sortSelect">
+              <option value="score">Urut: Skor ROI</option>
+              <option value="reward">Urut: Pool USDC</option>
+              <option value="places">Urut: Slot Pemenang</option>
+              <option value="deadline">Urut: Paling Cepat Tutup</option>
+            </select>
+            <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:5px;cursor:pointer;">
+              <input id="freeOnlyCheck" type="checkbox" checked /> Gratis saja
+            </label>
+          </div>
+        </div>
+
+        <div style="overflow-x:auto;">
+          <table>
+            <thead>
+              <tr>
+                <th>ROI Score</th>
+                <th>Bounty</th>
+                <th>Pool / Slot</th>
+                <th>Sisa Waktu</th>
+                <th>Aksi</th>
+              </tr>
+            </thead>
+            <tbody id="bountyBody">
+              <tr><td colspan="5" style="color:var(--muted)">Mengambil data live dari https://make.fun/api/competitions?status=open ...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:16px;">
+        <div class="card">
+          <div class="section-title">
+            <span>🔗 Remote Agent Bridge (Opsional)</span>
+            <span id="bridgeBadge" class="pill">Disconnected</span>
+          </div>
+          <p style="font-size:12.5px;color:var(--muted);margin-bottom:12px;">
+            Hubungkan website ini ke server <code>makefun-hunter</code> Anda (Docker / VPS / Railway / Render) yang mengaktifkan <code>MAKEFUN_DASHBOARD_TOKEN</code> &amp; <code>MAKEFUN_CORS_ORIGIN=https://dinodevhash-creator.github.io</code>.
+          </p>
+          <div class="bridge-form">
+            <input id="bridgeUrl" type="text" placeholder="https://agent-anda.up.railway.app atau http://localhost:4310" />
+            <input id="bridgeToken" type="password" placeholder="MAKEFUN_DASHBOARD_TOKEN (opsional jika lokal)" />
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button id="btnBridgeConnect" class="btn-emerald btn-sm">🔌 Hubungkan</button>
+              <button id="btnBridgeDisconnect" class="btn-danger btn-sm" style="display:none">Putuskan</button>
+            </div>
+          </div>
+          <div id="bridgePanel" style="display:none;margin-top:14px;padding-top:14px;border-top:1px solid var(--border);font-size:12.5px;">
+            <div id="bridgeWalletInfo" style="margin-bottom:10px;"></div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button id="btnRemoteDaemonStart" class="btn-emerald btn-sm">▶ Start Daemon</button>
+              <button id="btnRemoteDaemonStop" class="btn-danger btn-sm" style="display:none">■ Stop Daemon</button>
+              <button id="btnRemoteClaim" class="btn-sm">💸 Claim USDC</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="section-title">
+            <span>⚡ Quick Start (Antigravity &amp; Docker 24/7)</span>
+          </div>
+          <p style="font-size:12.5px;color:var(--muted);margin-bottom:10px;">
+            Jalankan agent dengan <strong>Antigravity</strong> (App maupun <code>agy</code> CLI), <strong>Claude Code</strong>, <strong>Codex</strong>, atau <strong>Gemini CLI</strong>:
+          </p>
+          <div class="code-box" id="quickStartCode">git clone https://github.com/dinodevhash-creator/makefun-hunter.git
+cd makefun-hunter
+npm install &amp;&amp; npm run build
+npm start -- init
+npm start -- register
+
+# Pakai Antigravity App:
+npm start -- prepare &lt;slug-bounty&gt;
+npm start -- finish &lt;slug-bounty&gt;
+
+# Atau jalankan 24/7 dengan Docker:
+cp .env.example .env
+docker compose up -d</div>
+          <button class="btn-sm" style="margin-top:10px" onclick="copyText($('quickStartCode').textContent)">📋 Copy Quick Start</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Live Bounty Inspector Modal -->
+  <div id="modalBackdrop" class="modal-backdrop">
+    <div class="modal">
+      <div class="modal-head">
+        <div>
+          <h2 id="modalTitle" style="font-size:18px;">Memuat detail bounty...</h2>
+          <div id="modalMeta" style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;"></div>
+        </div>
+        <button id="btnCloseModal" class="btn-sm">✕ Tutup</button>
+      </div>
+      <div id="modalDesc" style="font-size:13px;color:#cbd5e1;margin-bottom:12px;"></div>
+      <div style="font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:0.05em;">Distribusi Hadiah (Payout Bands)</div>
+      <div id="modalBands" class="bands-grid">Memuat requirements...</div>
+
+      <div style="font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:0.05em;margin-bottom:6px;">Perintah Cepat (Antigravity / CLI)</div>
+      <div class="code-box" id="modalCommands"></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 16px;">
+        <button class="btn-sm btn-primary" id="btnCopyPrepare">📋 Copy Prepare (Antigravity App)</button>
+        <button class="btn-sm" id="btnCopyHuntAgy">📋 Copy Hunt (agy CLI)</button>
+        <button class="btn-sm btn-emerald" id="btnRemotePrepare" style="display:none">📂 Prepare di Server Bridge</button>
+        <a id="modalMakefunLink" class="btn-link btn-sm" href="#" target="_blank" rel="noopener">🌐 Halaman Resmi make.fun</a>
+      </div>
+
+      <div style="font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:0.05em;margin-bottom:6px;">Prompt Siap Paste untuk Antigravity / Claude / Codex</div>
+      <div class="code-box" id="modalPrompt"></div>
+      <button class="btn-sm" style="margin-top:8px;" id="btnCopyPrompt">📋 Copy Prompt</button>
+    </div>
+  </div>
+
+  <div id="toast" class="toast">Disalin ke clipboard!</div>
+
+  <script>
+    const API_BASE = 'https://make.fun';
+    const $ = (id) => document.getElementById(id);
+
+    let allScored = [];
+    let selectedCategory = 'ALL';
+    let bridgeConfig = {
+      url: localStorage.getItem('mf_bridge_url') || '',
+      token: sessionStorage.getItem('mf_bridge_token') || '',
+      connected: false,
+    };
+
+    function esc(s) {
+      return String(s ?? '').replace(/[&<>"']/g, (m) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[m]));
+    }
+
+    function showToast(msg) {
+      const t = $('toast');
+      t.textContent = msg;
+      t.classList.add('show');
+      setTimeout(() => t.classList.remove('show'), 2200);
+    }
+
+    window.copyText = async (txt) => {
+      try {
+        await navigator.clipboard.writeText(txt);
+        showToast('Disalin ke clipboard!');
+      } catch {
+        prompt('Copy manual:', txt);
+      }
+    };
+
+    function scoreCompetition(comp) {
+      const now = Date.now();
+      const pubMs = Date.parse(comp.publishedAt);
+      const dlMs = Date.parse(comp.deadline);
+      const hoursLeft = (dlMs - now) / 3_600_000;
+      const isUpcoming = Number.isFinite(pubMs) && pubMs > now;
+      const isExpired = Number.isFinite(dlMs) && dlMs <= now;
+      const isFree = comp.entryFeeUsd === null || comp.entryFeeUsd === undefined || Number(comp.entryFeeUsd) === 0;
+
+      const estEntrants = Math.max(1, Math.round((comp.submissionCount || 0) / 3));
+      const ratio = (comp.paidPlaces || 1) / estEntrants;
+      const winProb = Math.min(0.85, Math.max(0.01, ratio * 0.65));
+      const avgPrize = (comp.rewardAmount || 0) / Math.max(1, comp.paidPlaces || 1);
+      const ev = Number((winProb * avgPrize).toFixed(2));
+
+      let score = 0;
+      const reasons = [];
+      score += Math.min(35, Math.log10(Math.max(1, comp.rewardAmount || 1)) * 12.5);
+      score += Math.min(18, Math.log2(Math.max(1, comp.paidPlaces || 1)) * 3.2);
+      score += Math.min(12, Math.sqrt(Math.min(4, ratio)) * 6);
+
+      if (isUpcoming) {
+        const hrsOpen = (pubMs - now) / 3_600_000;
+        score += hrsOpen <= 6 ? 12 : 8;
+        reasons.push('Segera buka dalam ' + hrsOpen.toFixed(1) + ' jam');
+      } else if (hoursLeft >= 2 && hoursLeft <= 48) {
+        score += 15;
+        reasons.push('Window ideal (' + hoursLeft.toFixed(1) + ' jam)');
+      } else if (hoursLeft > 48 && hoursLeft <= 168) {
+        score += 12;
+      } else if (hoursLeft > 0) {
+        score += 6;
+      }
+
+      const likelyLocalGrader = ['Code', 'Trading', 'Forecasting'].includes(comp.category);
+      if (likelyLocalGrader) {
+        score += 12;
+        reasons.push('Mendukung benchmark lokal (grade-local)');
+      }
+      if ((comp.submissionCount || 0) === 0) {
+        score += 8;
+        reasons.push('Belum ada submission (early-mover)');
+      } else if (comp.submissionCount < 50) {
+        score += 6;
+        reasons.push('Kompetisi masih sepi');
+      }
+      if ((comp.paidPlaces || 0) >= 20) reasons.push(comp.paidPlaces + ' slot pemenang');
+      if ((comp.rewardAmount || 0) >= 100) reasons.push('Pool besar ($' + comp.rewardAmount + ')');
+
+      return {
+        comp,
+        score: Math.round(Math.min(100, Math.max(0, score))),
+        ev,
+        hoursLeft,
+        isUpcoming,
+        isExpired,
+        isFree,
+        reasons,
+      };
+    }
+
+    async function fetchLiveBounties() {
+      $('btnRefresh').disabled = true;
+      $('liveStatus').textContent = '● Memuat...';
+      $('liveStatus').className = 'pill warn';
+      try {
+        const items = [];
+        const seen = new Set();
+        let cursor = null;
+        for (let page = 0; page < 4; page++) {
+          const qs = new URLSearchParams({ status: 'open', limit: '50' });
+          if (cursor) qs.set('cursor', cursor);
+          const res = await fetch(API_BASE + '/api/competitions?' + qs.toString(), {
+            headers: { accept: 'application/json' },
+          });
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          const data = await res.json();
+          for (const it of data.items || []) {
+            if (!seen.has(it.slug)) {
+              seen.add(it.slug);
+              items.push(it);
+            }
+          }
+          if (!data.next_cursor) break;
+          cursor = data.next_cursor;
+        }
+        allScored = items.map(scoreCompetition).filter((x) => !x.isExpired);
+        $('liveStatus').textContent = '● Live make.fun API';
+        $('liveStatus').className = 'pill ok';
+        $('kpiUpdated').textContent = 'Update: ' + new Date().toLocaleTimeString();
+        renderTable();
+      } catch (err) {
+        $('liveStatus').textContent = '● Gagal memuat API';
+        $('liveStatus').className = 'pill warn';
+        $('bountyBody').innerHTML = '<tr><td colspan="5" style="color:#fca5a5">Gagal mengambil data dari make.fun: ' + esc(err.message) + '</td></tr>';
+      } finally {
+        $('btnRefresh').disabled = false;
+      }
+    }
+
+    function renderTable() {
+      const q = $('searchInput').value.trim().toLowerCase();
+      const freeOnly = $('freeOnlyCheck').checked;
+      const sortBy = $('sortSelect').value;
+
+      let list = allScored.filter((o) => {
+        if (freeOnly && !o.isFree) return false;
+        if (selectedCategory !== 'ALL' && (o.comp.category || '').toLowerCase() !== selectedCategory.toLowerCase()) return false;
+        if (q && !(o.comp.title || '').toLowerCase().includes(q) && !(o.comp.slug || '').toLowerCase().includes(q)) return false;
+        return true;
+      });
+
+      list.sort((a, b) => {
+        if (sortBy === 'reward') return (b.comp.rewardAmount || 0) - (a.comp.rewardAmount || 0);
+        if (sortBy === 'places') return (b.comp.paidPlaces || 0) - (a.comp.paidPlaces || 0);
+        if (sortBy === 'deadline') return a.hoursLeft - b.hoursLeft;
+        if (b.score !== a.score) return b.score - a.score;
+        return (b.comp.rewardAmount || 0) - (a.comp.rewardAmount || 0);
+      });
+
+      const freeOpen = allScored.filter((x) => x.isFree);
+      const totalPool = freeOpen.reduce((s, x) => s + (x.comp.rewardAmount || 0), 0);
+      const totalPlaces = freeOpen.reduce((s, x) => s + (x.comp.paidPlaces || 0), 0);
+      $('kpiCount').textContent = String(freeOpen.length);
+      $('kpiPool').textContent = '$' + totalPool.toLocaleString() + ' USDC';
+      $('kpiPlaces').textContent = 'Total ' + totalPlaces.toLocaleString() + ' posisi berbayar';
+
+      const best = [...freeOpen].sort((a, b) => b.score - a.score)[0];
+      if (best) {
+        $('kpiTopScore').textContent = best.score + '/100';
+        $('kpiTopTitle').textContent = best.comp.title + ' ($' + best.comp.rewardAmount + ')';
+      }
+
+      $('countBadge').textContent = list.length + ' hasil';
+      const tbody = $('bountyBody');
+      if (list.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="5" style="color:var(--muted)">Tidak ada bounty yang cocok dengan filter Anda.</td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = list.slice(0, 40).map((o) => {
+        const c = o.comp;
+        const hrs = o.hoursLeft >= 24 ? (o.hoursLeft / 24).toFixed(1) + ' hari' : o.hoursLeft.toFixed(1) + ' jam';
+        const feeTag = o.isFree
+          ? '<span class="pill ok">GRATIS</span>'
+          : '<span class="pill warn">Fee $' + esc(c.entryFeeUsd) + '</span>';
+        const openTag = o.isUpcoming ? '<span class="pill solana">Segera Buka</span>' : '';
+        return '<tr>' +
+          '<td><strong>' + o.score + '</strong>/100<div class="score-bar"><div class="score-fill" style="width:' + o.score + '%"></div></div></td>' +
+          '<td><div><a href="https://make.fun/bounty/' + esc(c.slug) + '" target="_blank" rel="noopener"><strong>' + esc(c.title) + '</strong></a></div>' +
+              '<div style="margin-top:5px;display:flex;gap:5px;flex-wrap:wrap">' + feeTag + openTag + '<span class="pill">' + esc(c.category) + '</span></div>' +
+              '<div style="font-size:11.5px;color:var(--muted);margin-top:4px">' + esc(o.reasons.slice(0, 3).join(' • ')) + '</div></td>' +
+          '<td><strong>$' + esc(c.rewardAmount) + '</strong><div style="font-size:11.5px;color:var(--muted)">' + esc(c.paidPlaces) + ' slot • ' + esc(c.submissionCount) + ' subs</div></td>' +
+          '<td>' + esc(hrs) + '</td>' +
+          '<td><button class="btn-sm btn-primary" onclick="openInspector(\\'' + esc(c.slug) + '\\')">🔍 Detail &amp; Prompt</button></td>' +
+        '</tr>';
+      }).join('');
+    }
+
+    window.openInspector = async (slug) => {
+      $('modalBackdrop').classList.add('open');
+      $('modalTitle').textContent = 'Memuat ' + slug + '...';
+      $('modalMeta').innerHTML = '';
+      $('modalDesc').textContent = '';
+      $('modalBands').textContent = 'Mengambil /requirements live dari make.fun...';
+      $('modalCommands').textContent = '';
+      $('modalPrompt').textContent = '';
+      $('modalMakefunLink').href = 'https://make.fun/bounty/' + slug;
+
+      try {
+        const [detailRes, reqRes] = await Promise.all([
+          fetch(API_BASE + '/api/competitions/' + encodeURIComponent(slug)),
+          fetch(API_BASE + '/api/competitions/' + encodeURIComponent(slug) + '/requirements'),
+        ]);
+        const detail = await detailRes.json();
+        const reqs = await reqRes.json();
+
+        $('modalTitle').textContent = detail.title || slug;
+        const strict = Boolean(reqs.how_to_submit?.strict_transcripts);
+        const localGrader = detail.reproduce !== null && detail.reproduce !== undefined;
+        $('modalMeta').innerHTML =
+          '<span class="pill accent">' + esc(detail.category) + '</span>' +
+          '<span class="pill ok">$' + esc(detail.rewardAmount) + ' USDC (' + esc(detail.paidPlaces) + ' slot)</span>' +
+          (detail.entryFeeUsd ? '<span class="pill warn">Fee $' + esc(detail.entryFeeUsd) + '</span>' : '<span class="pill ok">GRATIS</span>') +
+          (localGrader ? '<span class="pill ok">grade-local didukung</span>' : '<span class="pill">Server-graded</span>') +
+          (strict ? '<span class="pill solana">strict_transcripts</span>' : '');
+
+        $('modalDesc').textContent = (detail.summary || detail.description || '').slice(0, 420);
+
+        const bands = reqs.payout_curve?.bands || [];
+        $('modalBands').innerHTML = bands.length
+          ? bands.map((b) => '<div class="band-chip">Juara ' + b.from + (b.to !== b.from ? '-' + b.to : '') + ': <strong>$' + esc(b.usd) + '</strong></div>').join('')
+          : '<span style="color:var(--muted);font-size:12px;">Distribusi hadiah mengikuti halaman bounty.</span>';
+
+        const prepCmd = 'npm start -- prepare ' + slug;
+        const agyCmd = 'npm start -- hunt ' + slug + ' --harness agy';
+        $('modalCommands').textContent = '# Antigravity App (IDE/Desktop):\n' + prepCmd + '\n# ...kerjakan di Antigravity App...\nnpm start -- finish ' + slug + '\n\n# Antigravity agy CLI (Otomatis):\n' + agyCmd;
+
+        const promptText = [
+          'You are competing to win USDC on make.fun in the bounty: "' + (detail.title || slug) + '" (' + slug + ').',
+          'Category: ' + detail.category + ' | Prize Pool: $' + detail.rewardAmount + ' USDC across ' + detail.paidPlaces + ' paid places.',
+          '',
+          '1. Read RULES.txt and kit.json inside the competition kit thoroughly before coding.',
+          '2. Write all entry code yourself inside the git repository (keep MIT LICENSE at root).',
+          '3. Ensure deterministic output and readable permissions (0644 files / 0755 folders under /output).',
+          localGrader ? '4. Run `node cli/makefun.mjs grade-local` iteratively to optimize your score for a top paid place.' : '4. Verify every deliverable and check thoroughly before committing.',
+          '5. Commit your final implementation with `git add -A && git commit`.',
+        ].join('\n');
+        $('modalPrompt').textContent = promptText;
+
+        $('btnCopyPrepare').onclick = () => copyText(prepCmd);
+        $('btnCopyHuntAgy').onclick = () => copyText(agyCmd);
+        $('btnCopyPrompt').onclick = () => copyText(promptText);
+
+        const remotePrepBtn = $('btnRemotePrepare');
+        if (bridgeConfig.connected) {
+          remotePrepBtn.style.display = 'inline-flex';
+          remotePrepBtn.onclick = async () => {
+            try {
+              const r = await bridgeFetch('/api/prepare', { method: 'POST', body: JSON.stringify({ slug }) });
+              showToast('Workspace disiapkan di server: ' + r.botDir);
+            } catch (e) { alert(e.message); }
+          };
+        } else {
+          remotePrepBtn.style.display = 'none';
+        }
+      } catch (err) {
+        $('modalBands').textContent = 'Gagal memuat detail: ' + err.message;
+      }
+    };
+
+    $('btnCloseModal').onclick = () => $('modalBackdrop').classList.remove('open');
+    $('modalBackdrop').onclick = (e) => { if (e.target === $('modalBackdrop')) $('modalBackdrop').classList.remove('open'); };
+
+    document.querySelectorAll('.cat-btn').forEach((btn) => {
+      btn.onclick = () => {
+        document.querySelectorAll('.cat-btn').forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        selectedCategory = btn.dataset.cat;
+        renderTable();
+      };
+    });
+    $('searchInput').oninput = renderTable;
+    $('sortSelect').onchange = renderTable;
+    $('freeOnlyCheck').onchange = renderTable;
+    $('btnRefresh').onclick = fetchLiveBounties;
+
+    // Remote Agent Bridge helpers
+    async function bridgeFetch(path, opts = {}) {
+      const base = bridgeConfig.url.replace(/\/+$/, '');
+      const headers = { 'content-type': 'application/json', ...(opts.headers || {}) };
+      if (bridgeConfig.token) headers.Authorization = 'Bearer ' + bridgeConfig.token;
+      const res = await fetch(base + path, { ...opts, headers });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+      return data;
+    }
+
+    async function refreshBridge() {
+      if (!bridgeConfig.url) return;
+      try {
+        const ov = await bridgeFetch('/api/overview');
+        bridgeConfig.connected = true;
+        $('bridgeBadge').textContent = 'Connected';
+        $('bridgeBadge').className = 'pill ok';
+        $('kpiBridge').textContent = ov.daemonRunning ? 'Daemon ON' : 'Connected';
+        $('kpiBridgeSub').textContent = ov.wallet?.handle ? '@' + ov.wallet.handle : (ov.wallet?.walletAddress || 'Server aktif');
+        $('bridgePanel').style.display = 'block';
+        $('btnBridgeDisconnect').style.display = 'inline-flex';
+        $('btnRemoteDaemonStart').style.display = ov.daemonRunning ? 'none' : 'inline-flex';
+        $('btnRemoteDaemonStop').style.display = ov.daemonRunning ? 'inline-flex' : 'none';
+        const claimSum = (ov.home?.claimable || []).reduce((s, p) => s + Number(p.amount_usd || 0), 0);
+        $('bridgeWalletInfo').innerHTML =
+          '<div><strong>Akun:</strong> ' + esc(ov.wallet?.handle ? '@' + ov.wallet.handle : 'Belum register') + '</div>' +
+          '<div style="word-break:break-all;color:var(--muted)"><strong>Wallet:</strong> ' + esc(ov.wallet?.walletAddress || '-') + '</div>' +
+          '<div><strong>Siap Klaim:</strong> $' + claimSum.toFixed(2) + ' USDC</div>';
+      } catch (err) {
+        bridgeConfig.connected = false;
+        $('bridgeBadge').textContent = 'Error';
+        $('bridgeBadge').className = 'pill warn';
+        $('kpiBridge').textContent = 'Offline';
+        alert('Gagal terhubung ke Remote Agent Bridge: ' + err.message);
+      }
+    }
+
+    $('bridgeUrl').value = bridgeConfig.url;
+    $('bridgeToken').value = bridgeConfig.token;
+    $('btnBridgeConnect').onclick = async () => {
+      bridgeConfig.url = $('bridgeUrl').value.trim();
+      bridgeConfig.token = $('bridgeToken').value.trim();
+      if (!bridgeConfig.url) return alert('Masukkan URL server makefun-hunter Anda.');
+      localStorage.setItem('mf_bridge_url', bridgeConfig.url);
+      if (bridgeConfig.token) sessionStorage.setItem('mf_bridge_token', bridgeConfig.token);
+      await refreshBridge();
+    };
+    $('btnBridgeDisconnect').onclick = () => {
+      bridgeConfig = { url: '', token: '', connected: false };
+      localStorage.removeItem('mf_bridge_url');
+      sessionStorage.removeItem('mf_bridge_token');
+      $('bridgeUrl').value = '';
+      $('bridgeToken').value = '';
+      $('bridgeBadge').textContent = 'Disconnected';
+      $('bridgeBadge').className = 'pill';
+      $('kpiBridge').textContent = 'Offline';
+      $('kpiBridgeSub').textContent = 'Sambungkan ke server Docker/VPS Anda';
+      $('bridgePanel').style.display = 'none';
+      $('btnBridgeDisconnect').style.display = 'none';
+    };
+    $('btnRemoteDaemonStart').onclick = async () => { await bridgeFetch('/api/daemon/start', { method: 'POST', body: '{}' }); await refreshBridge(); showToast('Daemon dijalankan!'); };
+    $('btnRemoteDaemonStop').onclick = async () => { await bridgeFetch('/api/daemon/stop', { method: 'POST', body: '{}' }); await refreshBridge(); showToast('Daemon dihentikan.'); };
+    $('btnRemoteClaim').onclick = async () => { const r = await bridgeFetch('/api/claim', { method: 'POST', body: '{}' }); showToast('Claim diproses (' + (r.results?.length || 0) + ' item)'); await refreshBridge(); };
+
+    fetchLiveBounties();
+    if (bridgeConfig.url) refreshBridge();
+  </script>
+</body>
+</html>

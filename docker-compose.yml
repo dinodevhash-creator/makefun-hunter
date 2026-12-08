@@ -1,0 +1,21 @@
+services:
+  makefun-hunter:
+    build: .
+    container_name: makefun-hunter
+    restart: unless-stopped
+    ports:
+      - "${PORT:-4310}:${PORT:-4310}"
+    env_file:
+      - .env
+    environment:
+      PORT: "${PORT:-4310}"
+      MAKEFUN_DASHBOARD_HOST: "0.0.0.0"
+      MAKEFUN_KEYPAIR: "/data/makefun-keypair.json"
+      MAKEFUN_CREDENTIALS: "/home/node/.makefun/credentials"
+    volumes:
+      - makefun_data:/data
+      - makefun_creds:/home/node/.makefun
+
+volumes:
+  makefun_data:
+  makefun_creds:
