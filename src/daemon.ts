@@ -2,6 +2,7 @@ import type { HunterConfig, OpportunityScore } from './types.js';
 import type { MakefunApiClient } from './api.js';
 import type { HunterStateStore } from './config.js';
 import { claimAllRewards } from './claimer.js';
+import { checkAndSubmitDeskWaves } from './desk-watcher.js';
 import { executeBountyPipeline } from './pipeline.js';
 import { scanOpportunities } from './scanner.js';
 import { getWalletStatus } from './wallet.js';
@@ -47,8 +48,9 @@ export class AutonomousHunterDaemon {
     opportunities: OpportunityScore[];
     huntedSlug: string | null;
     claimsProcessed: number;
+    deskSubmitted: string[];
   }> {
-    this.store.log('info', 'daemon', 'Memulai siklus otonom: heartbeat -> scan -> hunt -> claim...');
+    this.store.log('info', 'daemon', 'Memulai siklus otonom: heartbeat -> desk-watch -> scan -> claim -> hunt...');
 
     // 1. Check heartbeat.md version/hash drift
     try {
@@ -68,6 +70,17 @@ export class AutonomousHunterDaemon {
       });
     } catch (err) {
       this.store.log('warn', 'daemon', `Gagal mengecek heartbeat.md: ${err instanceof Error ? err.message : String(err)}`);
+    }
+
+    // 1.5 Check desk campaigns (e.g. spec-rego Wave 2 auto-submitter)
+    let deskSubmitted: string[] = [];
+    try {
+      const deskRes = await checkAndSubmitDeskWaves(this.config, this.store, {
+        dryRun: options.dryRun,
+      });
+      deskSubmitted = deskRes.submittedLeaves;
+    } catch (err) {
+      this.store.log('warn', 'daemon', `Desk watcher error: ${err instanceof Error ? err.message : String(err)}`);
     }
 
     // 2. Scan live open free bounties
@@ -131,7 +144,7 @@ export class AutonomousHunterDaemon {
       }
     }
 
-    return { opportunities, huntedSlug, claimsProcessed };
+    return { opportunities, huntedSlug, claimsProcessed, deskSubmitted };
   }
 
   public async start(options: DaemonOptions = {}): Promise<void> {

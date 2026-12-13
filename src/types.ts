@@ -25,6 +25,10 @@ export interface HunterConfig {
   minRewardUsd: number;
   /** Minimum hours remaining before deadline to start a new build */
   minHoursLeft: number;
+  /** Skip overcrowded bounties above this submission count (0 = unlimited) */
+  maxSubmissionCount: number;
+  /** Fallback model rotation list for Gemini CLI when hitting 429 quota limits */
+  geminiFallbackModels: string[];
   /** Maximum entries to submit per competition */
   maxSubmissionsPerCompetition: number;
   /** Maximum auto-fix retries when submission checks reject */

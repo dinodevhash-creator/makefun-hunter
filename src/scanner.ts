@@ -127,6 +127,12 @@ export function scoreOpportunity(
     ineligibleReasons.push(`Kuota slot sudah ${comp.close.state}`);
   }
 
+  if (config.maxSubmissionCount > 0 && comp.submissionCount > config.maxSubmissionCount) {
+    ineligibleReasons.push(
+      `Terlalu padat (${comp.submissionCount.toLocaleString()} submissions > batas ${config.maxSubmissionCount.toLocaleString()})`,
+    );
+  }
+
   const reqs = options.requirements;
   const strictTranscripts = Boolean(reqs?.how_to_submit?.strict_transcripts);
 

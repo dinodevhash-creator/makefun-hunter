@@ -14,10 +14,13 @@ import { verifyAndSignClaimTransaction } from '../src/claimer.js';
 import { HunterStateStore, getDefaultConfig } from '../src/config.js';
 import { AutonomousHunterDaemon } from '../src/daemon.js';
 import { startDashboardServer } from '../src/dashboard.js';
+import { parseDeskNextOutput } from '../src/desk-watcher.js';
 import {
   buildBountyPrompt,
   buildHarnessInvocation,
   detectAntigravityStores,
+  isQuotaErrorText,
+  resolveGeminiModelChain,
 } from '../src/harnesses.js';
 import { scanOpportunities, scoreOpportunity } from '../src/scanner.js';
 import type { CompetitionSummary } from '../src/types.js';
@@ -356,3 +359,53 @@ describe('dashboard server & live make.fun API integration', () => {
     }
   });
 });
+
+describe('autonomous upgrade: desk watcher, crowd filter & Gemini rotation', () => {
+  it('parses desk next output for waves posted, pending waves, open unit, and head', () => {
+    const sample = `
+  open unit: 01a24e8f-99c6-7649-9a24-f8f8e5a13023
+  head: cee863033e92b2e48072373e6ecbbda04e517338 (make the files from it)
+  waves posted: 1, 2 (hidden cases at case store v2); not posted yet: 3, 4
+  eligible leaves: L001-api, L038-arith, L028-object-compr
+`;
+    const parsed = parseDeskNextOutput(sample);
+    assert.equal(parsed.openUnit, '01a24e8f-99c6-7649-9a24-f8f8e5a13023');
+    assert.equal(parsed.head, 'cee863033e92b2e48072373e6ecbbda04e517338');
+    assert.deepEqual(parsed.wavesPosted, [1, 2]);
+    assert.deepEqual(parsed.wavesPending, [3, 4]);
+    assert.deepEqual(parsed.eligibleLeaves, ['L001-api', 'L038-arith', 'L028-object-compr']);
+  });
+
+  it('skips overcrowded competitions above maxSubmissionCount', () => {
+    const cfg = getDefaultConfig();
+    const now = Date.parse('2026-12-13T12:00:00.000Z');
+    const crowded: CompetitionSummary = {
+      id: 'c1',
+      slug: 'crowded-bounty',
+      title: 'Overcrowded Bounty',
+      category: 'Trading',
+      rewardAmount: 1325,
+      paidPlaces: 10,
+      entryFeeUsd: null,
+      submissionCount: 45000,
+      publishedAt: '2026-12-10T10:00:00.000Z',
+      deadline: '2026-12-14T10:00:00.000Z',
+    };
+    const scored = scoreOpportunity(crowded, cfg, { nowMs: now });
+    assert.equal(scored.eligible, false);
+    assert.equal(scored.recommendedAction, 'skip');
+    assert.ok(scored.ineligibleReasons.some((r) => r.includes('Terlalu padat')));
+  });
+
+  it('detects Gemini 429 quota errors and builds deduplicated fallback model chain', () => {
+    assert.equal(isQuotaErrorText('TerminalQuotaError: Quota exceeded (Status: 429)'), true);
+    assert.equal(isQuotaErrorText('SyntaxError: Unexpected token'), false);
+    const cfg = getDefaultConfig();
+    cfg.harnessModels.gemini = 'gemini-3.6-flash';
+    const chain = resolveGeminiModelChain(cfg);
+    assert.equal(chain[0], 'gemini-3.6-flash');
+    assert.ok(chain.includes('gemini-3.5-flash-lite'));
+    assert.equal(new Set(chain).size, chain.length);
+  });
+});
+

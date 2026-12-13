@@ -240,7 +240,39 @@ export interface HarnessRunResult {
  * - When `harness === 'agy'` and `streamLogPath` is provided, persists the `agy -p --output-format stream-json`
  *   JSONL output so `cli/makefun.mjs bundle --session <streamLogPath>` can attach exact token usage & step timings.
  */
-export async function runHarnessSession(params: {
+export const GEMINI_DEFAULT_FALLBACK_MODELS = [
+  'gemini-3.6-flash',
+  'gemini-3.8-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+] as const;
+
+/**
+ * Detects HTTP 429 / quota exhaustion errors in Gemini CLI output.
+ */
+export function isQuotaErrorText(text: string): boolean {
+  return /TerminalQuotaError|RetryableQuotaError|RESOURCE_EXHAUSTED|Quota exceeded|Status:\s*429|\b429\b/i.test(text);
+}
+
+/**
+ * Resolves the ordered list of Gemini models to try (primary configured model first, then fallbacks).
+ */
+export function resolveGeminiModelChain(config: HunterConfig): string[] {
+  const ordered: string[] = [];
+  const primary = config.harnessModels.gemini?.trim();
+  if (primary) ordered.push(primary);
+  const fallbacks =
+    Array.isArray(config.geminiFallbackModels) && config.geminiFallbackModels.length > 0
+      ? config.geminiFallbackModels
+      : [...GEMINI_DEFAULT_FALLBACK_MODELS];
+  for (const m of fallbacks) {
+    const clean = m.trim();
+    if (clean && !ordered.includes(clean)) ordered.push(clean);
+  }
+  return ordered;
+}
+
+function runHarnessSessionOnce(params: {
   harness: ConcreteHarnessId;
   prompt: string;
   config: HunterConfig;
@@ -288,15 +320,19 @@ export async function runHarnessSession(params: {
 
   const startedAt = Date.now();
   const timeoutMs = Math.max(1, config.harnessTimeoutMinutes) * 60_000;
+  const childEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    MAKEFUN_ORIGIN: config.origin,
+    MAKEFUN_CREDENTIALS: config.credentialsPath,
+  };
+  if (harness === 'gemini' && process.env.GOOGLE_AI_STUDIO_KEY) {
+    childEnv.GEMINI_API_KEY = process.env.GOOGLE_AI_STUDIO_KEY;
+  }
 
   return new Promise<HarnessRunResult>((resolvePromise, rejectPromise) => {
     const child = spawn(cmd, args, {
       cwd,
-      env: {
-        ...process.env,
-        MAKEFUN_ORIGIN: config.origin,
-        MAKEFUN_CREDENTIALS: config.credentialsPath,
-      },
+      env: childEnv,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
 
@@ -365,4 +401,42 @@ export async function runHarnessSession(params: {
       });
     });
   });
+}
+
+export async function runHarnessSession(params: {
+  harness: ConcreteHarnessId;
+  prompt: string;
+  config: HunterConfig;
+  slug: string;
+  kitDir: string;
+  cliPath: string;
+  botDir: string;
+  strictTranscripts: boolean;
+  streamLogPath?: string;
+  onOutput?: (chunk: string) => void;
+}): Promise<HarnessRunResult> {
+  if (params.harness !== 'gemini') {
+    return runHarnessSessionOnce(params);
+  }
+
+  const models = resolveGeminiModelChain(params.config);
+  let lastResult: HarnessRunResult | null = null;
+
+  for (let i = 0; i < models.length; i++) {
+    const model = models[i];
+    const overrideConfig: HunterConfig = {
+      ...params.config,
+      harnessModels: { ...params.config.harnessModels, gemini: model },
+    };
+    const res = await runHarnessSessionOnce({ ...params, config: overrideConfig });
+    lastResult = res;
+    if (res.exitCode === 0) return res;
+    const combined = `${res.stdout}\n${res.stderr}`;
+    if (!isQuotaErrorText(combined) || i === models.length - 1) {
+      return res;
+    }
+    params.onOutput?.(`\n[makefun-hunter] Model ${model} terkena 429 quota, rotasi ke ${models[i + 1]}...\n`);
+  }
+
+  return lastResult!;
 }
