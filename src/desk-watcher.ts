@@ -20,6 +20,7 @@ export interface DeskLeafTarget {
 }
 
 export const SPEC_REGO_PREBUILT_LEAVES: DeskLeafTarget[] = [
+  { leafId: 'L033-recursion', branch: 'leaf/L033-recursion', wave: 2, points: 3 },
   { leafId: 'L038-arith', branch: 'leaf/L038-arith', wave: 2, points: 5 },
   { leafId: 'L028-object-compr', branch: 'leaf/L028-object-compr', wave: 2, points: 3 },
   { leafId: 'L026-array-compr', branch: 'leaf/L026-array-compr', wave: 2, points: 2 },
